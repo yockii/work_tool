@@ -1,0 +1,13 @@
+{
+  "name": "办公小工具箱",
+  "slug": "work-tool",
+  "identifier": "com.yockii.worktool",
+  "version": "0.1.0",
+  "copyright": "© 2026 yockii",
+  "publisher": "yockii",
+  "icon": "assets/icon-1024.png",
+  "updates": {
+    "publicKey": "d9aSZr9JhMazMNUaIMoENrk6YBfmwHz409sOaoW8Nkw=",
+    "github": "yockii/work_tool"
+  }
+}

@@ -3,6 +3,9 @@
 package app
 
 import (
+	"context"
+	"fmt"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
@@ -22,6 +25,10 @@ type App struct {
 	launcher *mygo.Window
 	icon     []byte
 	tools    map[string]*toolWindow
+
+	updating bool         // 正在检查或安装
+	update   *mygo.Update // 发现的新版本；nil 表示没有
+	progress string       // 更新状态文字
 }
 
 // toolWindow 是一个独立的工具窗口。
@@ -42,6 +49,83 @@ func (a *App) SetIcon(icon []byte) { a.icon = icon }
 func (a *App) SetLauncher(w *mygo.Window) {
 	a.launcher = w
 	_ = w.SetIcon(a.icon)
+	go a.autoCheck() // 启动时静默检查新版本，发现才提示
+}
+
+// autoCheck 后台检查一次更新；只有发现新版本才打扰用户。
+func (a *App) autoCheck() {
+	if !mygo.Updater.Enabled() {
+		return // 开发构建（go run）没有更新信息
+	}
+	up, err := mygo.Updater.Check(context.Background())
+	if err == nil && up != nil {
+		a.launcher.Update(func() {
+			a.update = up
+			a.progress = "发现新版本 v" + up.Version
+		})
+	}
+}
+
+// onUpdateClicked 处理更新入口点击：没有已知新版本就先检查，有就安装。
+func (a *App) onUpdateClicked() {
+	if a.updating {
+		return
+	}
+	if a.update != nil {
+		a.install()
+		return
+	}
+	a.updating = true
+	a.progress = "正在检查更新…"
+	a.invalidate()
+	go func() {
+		up, err := mygo.Updater.Check(context.Background())
+		a.launcher.Update(func() {
+			a.updating = false
+			switch {
+			case err != nil:
+				a.progress = "检查失败：" + err.Error()
+			case up == nil:
+				a.progress = "已是最新版本"
+			default:
+				a.update = up
+				a.progress = "发现新版本 v" + up.Version
+			}
+		})
+	}()
+}
+
+// install 下载新版本（优先增量包，失败回退完整包），完成后重启应用。
+func (a *App) install() {
+	up := a.update
+	a.updating = true
+	a.progress = "正在下载 0%"
+	a.invalidate()
+	go func() {
+		err := up.Install(context.Background(), func(done, total int64) {
+			pct := 0
+			if total > 0 {
+				pct = int(done * 100 / total)
+			}
+			a.launcher.Update(func() {
+				a.progress = fmt.Sprintf("正在下载 %d%%", pct)
+			})
+		})
+		a.launcher.Update(func() {
+			if err != nil {
+				a.updating = false
+				a.progress = "更新失败：" + err.Error()
+				return
+			}
+			mygo.App.Relaunch()
+		})
+	}()
+}
+
+func (a *App) invalidate() {
+	if a.launcher != nil {
+		a.launcher.Invalidate()
+	}
 }
 
 // Open 打开一个工具的独立窗口；已打开则聚焦已有窗口。
@@ -91,6 +175,30 @@ func (a *App) View(c *ui.Context) {
 				})
 			}
 		})
+		a.updateRow(c)
+	})
+}
+
+// updateRow 是主界面底部的更新入口：检查/安装按钮、状态与当前版本号。
+func (a *App) updateRow(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).Gap(10).Children(func() {
+		if mygo.Updater.Enabled() {
+			label := "检查更新"
+			switch {
+			case a.updating && a.update != nil:
+				label = "下载中…"
+			case a.updating:
+				label = "检查中…"
+			case a.update != nil:
+				label = fmt.Sprintf("安装 v%s 并重启", a.update.Version)
+			}
+			if ui.Button(c.Key("update"), label).Disabled(a.updating).Clicked() {
+				a.onUpdateClicked()
+			}
+			ui.Text(c, a.progress).FontSize(12).TextColor(t.TextMuted).Wrap().Grow(1)
+		}
+		ui.Textf(c, "v%s", mygo.App.Version()).FontSize(12).TextColor(t.TextMuted)
 	})
 }
 

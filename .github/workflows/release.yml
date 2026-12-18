@@ -1,6 +1,7 @@
 name: Release
 
-# 推送 v* 标签时自动构建三平台制品并发布 Release
+# 推送 v* 标签时：mygo build 签名构建各平台产物并 -upload 到草稿 Release，
+# 全部平台成功后发布（发布后安装版应用即可通过更新通道收到新版本）。
 on:
   push:
     tags: ["v*"]
@@ -14,11 +15,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, goos: windows, goarch: amd64, ext: .exe, ldflags: "-s -w -H=windowsgui" }
-          - { os: ubuntu-latest,  goos: linux,  goarch: amd64, ext: "",     ldflags: "-s -w" }
-          - { os: macos-latest,   goos: darwin, goarch: arm64, ext: "",     ldflags: "-s -w" }
-          - { os: macos-latest,   goos: darwin, goarch: amd64, ext: "",     ldflags: "-s -w" }
+          - { os: windows-latest, platform: windows/amd64 }
+          - { os: ubuntu-latest,  platform: linux/amd64 }
+          - { os: macos-latest,   platform: darwin/arm64 }
+          - { os: macos-latest,   platform: darwin/amd64 }
     runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
     steps:
       - uses: actions/checkout@v4
 
@@ -26,52 +30,14 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # Windows 加 -H=windowsgui：GUI 子系统，双击运行不再弹出黑控制台
-      - name: Build
-        run: go build -trimpath -ldflags "${{ matrix.ldflags }}" -o work_tool-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} .
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
+      - name: Build and upload
+        run: go tool mygo build -platform ${{ matrix.platform }} -version "${{ github.ref_name }}" -upload
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: work_tool-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: work_tool-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
-          if-no-files-found: error
-
-  release:
+  publish:
     needs: build
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
-      # 各平台二进制压成 zip 再发布：体积 -60%，且避免 UPX 未签名壳的杀软误报
-      - name: Pack
-        run: |
-          cd dist
-          for f in work_tool-*; do zip -9 "${f%.exe}.zip" "$f"; done
-          ls -l
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*.zip
-          body: |
-            ## work_tool ${{ github.ref_name }}
-
-            办公小工具箱 — 基于 [MyGo](https://github.com/egoist/mygo) 原生 UI，纯 Go 无 WebView、无 cgo。
-
-            ### 内置工具
-            - 图片转 PDF：拖入图片，调整顺序，合并导出为一个 PDF
-
-            ### 下载（zip，解压后使用）
-            | 平台 | 文件 |
-            |---|---|
-            | Windows x64 | `work_tool-*-windows-amd64.zip` |
-            | Linux x64 | `work_tool-*-linux-amd64.zip` |
-            | macOS Apple Silicon | `work_tool-*-darwin-arm64.zip` |
-            | macOS Intel | `work_tool-*-darwin-amd64.zip` |
-
-            Windows 解压后直接双击运行；macOS/Linux 解压后 `chmod +x` 再运行。
+      - name: Publish draft release
+        run: gh release edit "${{ github.ref_name }}" --repo yockii/work_tool --draft=false --latest=true

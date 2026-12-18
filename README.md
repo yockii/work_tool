@@ -6,11 +6,13 @@
 
 ## 下载
 
-到 [Releases](../../releases) 页下载对应平台的制品（Windows / Linux / macOS，
-推送 `v*` 标签时由 GitHub Actions 自动构建发布）：
+到 [Releases](../../releases) 页下载对应平台的制品（推送 `v*` 标签时由
+GitHub Actions 用 `mygo build` 签名构建并发布）：
 
-- Windows x64：`work_tool-v*-windows-amd64.exe`，直接双击运行
-- Linux / macOS：`chmod +x` 后运行
+- Windows x64：`work-tool-setup-*-amd64.exe` 安装包（推荐，装在
+  `%LOCALAPPDATA%\Programs` 并支持应用内自动更新），或同版本的
+  `work-tool-*-windows-amd64.tar.gz` 便携版
+- Linux / macOS：对应平台的 `.tar.gz`（macOS 为 `.app` 包 / DMG）
 
 ## 开发
 
@@ -18,26 +20,36 @@
 go run .
 ```
 
+开发构建没有更新信息，应用内「检查更新」入口自动隐藏。
+
 ## 构建
 
 ```bash
-go build -trimpath -ldflags="-s -w -H=windowsgui" -o work_tool.exe .
+go tool mygo build -platform windows/amd64   # 产物在 out/windows-amd64/
 ```
 
-（`-H=windowsgui` 是 Windows 专属：GUI 子系统，双击运行不弹黑控制台；
-Linux/macOS 构建时去掉该参数。根目录的 `resource_windows_amd64.syso`
-携带应用图标 / 版本信息 / DPI 清单，`go build` 会自动链接。）
+`mygo build` 自动嵌入图标、版本信息与 DPI 清单（配置见 mygo.json），
+Windows 上使用 GUI 子系统（双击不弹黑控制台），并按 mygo.json 的
+`updates` 生成签名更新包（需要密钥，见下）。
+
+## 自动更新与发布
+
+- 密钥：`go tool mygo keygen`。公钥已写入 mygo.json；私钥在本机
+  `%APPDATA%\mygo\update-keys\`，并配置到 GitHub 仓库 Secrets 的
+  `MYGO_UPDATER_PRIVATE_KEY`，绝不能提交进仓库
+- 应用内更新：启动时静默检查，主界面可手动「检查更新 / 安装并重启」，
+  优先下载增量包
+- 发布：更新 CHANGELOG.md（补 `## x.y.z` 小节）→ `git tag -a vx.y.z -m ...`
+  → `git push origin vx.y.z` → CI 签名构建并上传草稿 Release，
+  全平台成功后自动发布
 
 ## 图标
 
-源文件 [assets/icon.svg](assets/icon.svg)，重新生成 ICO/PNG：
+源文件 [assets/icon.svg](assets/icon.svg)，重新生成 PNG：
 
 ```bash
 go run ./cmd/genicon
 ```
-
-Windows 资源对象（.syso）由 goversioninfo 从 `assets/versioninfo.json`
-生成：`goversioninfo -o resource_windows_amd64.syso assets/versioninfo.json`。
 
 ## 已有工具
 
