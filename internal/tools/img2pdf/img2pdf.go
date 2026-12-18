@@ -76,12 +76,13 @@ type page struct {
 	exporting bool
 	status    string
 
-	rectifyOn bool // 拍照矫正（透视拉正 + 裁背景）
-	enhanceOn bool // 扫描增强（背景压白）
+	previews  map[int]*previewWindow // 已打开的大图预览窗口（按条目 id 去重）
+	rectifyOn bool                   // 拍照矫正（透视拉正 + 裁背景）
+	enhanceOn bool                   // 扫描增强（背景压白）
 }
 
 func newPage() *page {
-	return &page{rectifyOn: true, enhanceOn: true}
+	return &page{rectifyOn: true, enhanceOn: true, previews: map[int]*previewWindow{}}
 }
 
 // SetWindow 在工具窗口创建后注入窗口引用。
@@ -186,9 +187,12 @@ func (p *page) list(c *ui.Context) {
 					p.later(func() { p.move(src, idx) })
 				}
 				card.Children(func() {
-					// 缩略图：正方形、裁剪填满卡片宽度
+					// 缩略图：正方形、裁剪填满卡片宽度；点击弹出大图预览窗口
 					if it.thumb != nil {
-						ui.Image(c, it.thumb).AspectRatio(1).Fit(ui.Cover).Radius(6)
+						thumb := ui.Image(c, it.thumb).AspectRatio(1).Fit(ui.Cover).Radius(6)
+						if thumb.Clicked() {
+							p.later(func() { p.openPreview(it) })
+						}
 					} else {
 						ui.Column(c.Key("ph")).AspectRatio(1).Radius(6).
 							Background(t.Surface).Center().Children(func() {
@@ -262,13 +266,19 @@ func (p *page) filterNew(paths []string) []*item {
 	return fresh
 }
 
+// decodeImageFile 读取并解码图片文件。
+func decodeImageFile(path string) (image.Image, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	return img, err
+}
+
 // prepare 在后台读取原图：解码、降采样、检测纸张四角、按当前开关生成预览。
 func (p *page) prepare(it *item) {
-	data, err := os.ReadFile(it.path)
-	var src image.Image
-	if err == nil {
-		src, _, err = image.Decode(bytes.NewReader(data))
-	}
+	src, err := decodeImageFile(it.path)
 	if err != nil {
 		it.bad = true // 预览失败；导出仍可交给 pdfcpu 解码
 		return
@@ -430,11 +440,7 @@ func (p *page) export() {
 
 // exportImage 把原图按四角透视矫正（可选增强）写入临时 PNG。
 func (p *page) exportImage(it *item, dir string) (string, error) {
-	data, err := os.ReadFile(it.path)
-	if err != nil {
-		return "", err
-	}
-	src, _, err := image.Decode(bytes.NewReader(data))
+	src, err := decodeImageFile(it.path)
 	if err != nil {
 		return "", err
 	}
@@ -450,6 +456,87 @@ func (p *page) exportImage(it *item, dir string) (string, error) {
 		return "", err
 	}
 	return f, os.WriteFile(f, b.Bytes(), 0o644)
+}
+
+// previewWindow 是单张图片的大图预览窗口（与导出同一管线：矫正 + 增强后的大图）。
+type previewWindow struct {
+	win     *mygo.Window
+	title   string
+	bmp     *ui.Bitmap
+	loading bool
+}
+
+// view 构建预览窗口：自绘标题栏（文件名 + 关闭）+ contain 缩放的大图。
+func (pw *previewWindow) view(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Fill().Children(func() {
+		ui.Row(c).Height(40).Padding(0, 6, 0, 12).Gap(6).Children(func() {
+			ui.Text(c, pw.title).FontSize(13).Bold().DragWindow()
+			ui.Text(c, "").Grow(1).DragWindow()
+			btnClose := ui.Column(c.Key("close")).Width(36).Height(28).Radius(6).Center()
+			if btnClose.Hovered() {
+				btnClose.Background(t.Surface)
+			}
+			btnClose.Children(func() { ui.Icon(c, iconClose) })
+			if btnClose.Clicked() {
+				pw.win.Close()
+			}
+		})
+		ui.Row(c).Height(1).Background(t.Border)
+		ui.Box(c).Grow(1).Fill().Padding(12).Children(func() {
+			if pw.loading || pw.bmp == nil {
+				ui.Text(c, "正在生成大图…").TextColor(t.TextMuted)
+			} else {
+				ui.Image(c, pw.bmp).Fit(ui.Contain).Fill()
+			}
+		})
+	})
+}
+
+// openPreview 打开某张图片的大图预览窗口；已打开则聚焦。
+func (p *page) openPreview(it *item) {
+	if pw, ok := p.previews[it.id]; ok {
+		pw.win.Focus()
+		return
+	}
+	pw := &previewWindow{title: it.name, loading: true}
+	pw.win = mygo.NewWindow(mygo.WindowOptions{
+		Title:     it.name,
+		Width:     960,
+		Height:    720,
+		MinWidth:  520,
+		MinHeight: 380,
+		StateKey:  fmt.Sprintf("preview-%d", it.id),
+		Frameless: true,
+		Content:   ui.View(pw.view),
+	})
+	p.previews[it.id] = pw
+	pw.win.OnClosed(func() { delete(p.previews, it.id) })
+
+	// 后台生成大图：与导出同一管线（矫正 + 增强），上限 2400 防超大
+	rectOn, enhOn := p.rectifyOn, p.enhanceOn
+	quad, rectOK := it.quad, it.rectOK
+	path := it.path
+	go func() {
+		var bmp *ui.Bitmap
+		if img, err := decodeImageFile(path); err == nil {
+			if rectOn && rectOK {
+				w, h := docscan.OutputSize(quad)
+				if m := max(w, h); m > 2400 {
+					s := 2400 / float64(m)
+					w, h = int(float64(w)*s), int(float64(h)*s)
+				}
+				img = docscan.Rectify(img, quad, w, h)
+				if enhOn {
+					img = docscan.Enhance(img)
+				}
+			}
+			bmp = ui.NewBitmap(downscale(img, 1600))
+		}
+		pw.bmp = bmp
+		pw.loading = false
+		pw.win.Invalidate()
+	}()
 }
 
 func (p *page) exportLabel() string {
