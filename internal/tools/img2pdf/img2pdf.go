@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"math"
 	"os"
@@ -39,6 +40,8 @@ var supportedExts = []string{".jpg", ".jpeg", ".jpe", ".png", ".webp", ".tif", "
 var (
 	iconImage = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="9.5" r="1.7" fill="currentColor"/><path d="M6 17.5l4-4.5 3 3.5 2.5-3 3 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
 	iconClose = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`))
+	iconPlus  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>`))
+	iconMinus = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>`))
 )
 
 func init() {
@@ -493,15 +496,36 @@ type imageEditor struct {
 	itemID  int
 	title   string
 	path    string
-	mode    int // 0=结果视图 1=调整四角
-	version int // 矫正参数版本号，防止旧异步结果覆盖新结果
+	mode    int     // 0=结果视图 1=调整四角
+	version int     // 矫正参数版本号，防止旧异步结果覆盖新结果
+	zoom    float32 // 调整视图缩放（1=适配舞台）
+	panX    float32 // 调整视图平移（舞台坐标）
+	panY    float32
 
-	result     *ui.Bitmap // 结果视图的大图
-	generating bool       // 结果大图生成中
-	srcBmp     *ui.Bitmap // 调整视图的原图展示位图
+	result     *ui.Bitmap  // 结果视图的大图
+	generating bool        // 结果大图生成中
+	srcRGBA    *image.RGBA // 调整视图的原图展示源（≤1600px）
 	srcReady   bool
 	corners    [4]image.Point // 调整视图中的锚定四角（原图坐标）
-	dirty      bool           // 手柄被拖动过（提示可应用）
+
+	editBmp *ui.Bitmap // 调整视图合成位图（原图+标注）
+	editBuf *image.RGBA
+	lastSig editSig
+
+	dragHandle int     // 正在拖拽的手柄下标；-1 无
+	panning    bool    // 正在拖图平移
+	lastX      float32 // 平移参考点（舞台坐标）
+	lastY      float32
+}
+
+// editSig 调整视图合成位图的参数签名：任一变化才重新合成。
+type editSig struct {
+	quad    [4]image.Point
+	zoom    float32
+	panX    float32
+	panY    float32
+	version int
+	accent  ui.Color
 }
 
 // 调整视图的固定舞台尺寸（坐标换算以此为准，窗口缩放不影响）。
@@ -553,13 +577,29 @@ func (pw *imageEditor) view(c *ui.Context) {
 				if ui.Button(c.Key("cancel"), "返回结果").Clicked() {
 					pw.mode = 0
 				}
-				ui.Text(c, "拖动圆点锚定纸张四角").FontSize(12).TextColor(t.TextMuted)
+				zin := ui.Button(c.Key("zin"), "").Width(32)
+				zin.Children(func() { ui.Icon(c, iconPlus) })
+				if zin.Clicked() {
+					pw.zoomAt(stageW/2, stageH/2, 1.3)
+				}
+				zout := ui.Button(c.Key("zout"), "").Width(32)
+				zout.Children(func() { ui.Icon(c, iconMinus) })
+				if zout.Clicked() {
+					pw.zoomAt(stageW/2, stageH/2, 1/1.3)
+				}
+				if ui.Button(c.Key("fit"), "适配").Clicked() {
+					pw.zoom, pw.panX, pw.panY = 1, 0, 0
+				}
+				ui.Text(c, "拖动圆点锚定纸张四角；滚轮缩放，拖图平移").
+					FontSize(12).TextColor(t.TextMuted)
 			}
 		})
 		ui.Row(c).Height(1).Background(t.Border)
 		// 舞台：固定尺寸，坐标换算以此为准
-		ui.Box(c.Key("stage")).Width(stageW).Height(stageH).
-			Margin(0, ui.Auto).Background(t.Surface).Children(func() {
+		stage := ui.Box(c.Key("stage")).Width(stageW).Height(stageH).
+			Margin(0, ui.Auto).Background(t.Surface)
+		stage.HandleInput(pw.stageInput)
+		stage.Children(func() {
 			switch {
 			case pw.mode == 1:
 				pw.editStage(c)
@@ -574,8 +614,104 @@ func (pw *imageEditor) view(c *ui.Context) {
 	})
 }
 
-// editStage 调整视图：原图（contain 缩放）+ 四边形轮廓连线 + 四个可拖拽的
-// 空心圆角点手柄。
+// baseContain zoom=1 时的 contain 缩放比与居中偏移。
+func (pw *imageEditor) baseContain(it *item) (s, offX, offY float64) {
+	s = math.Min(stageW/float64(it.fw), stageH/float64(it.fh))
+	offX = (stageW - float64(it.fw)*s) / 2
+	offY = (stageH - float64(it.fh)*s) / 2
+	return
+}
+
+// disp 调整视图中原图坐标对应的舞台坐标（元素本地）。
+func (pw *imageEditor) disp(it *item, p image.Point) (float64, float64) {
+	s, offX, offY := pw.baseContain(it)
+	return float64(pw.panX) + float64(pw.zoom)*(offX+float64(p.X)*s),
+		float64(pw.panY) + float64(pw.zoom)*(offY+float64(p.Y)*s)
+}
+
+// imgAt 舞台坐标逆映射到原图坐标。
+func (pw *imageEditor) imgAt(it *item, dx, dy float64) image.Point {
+	s, offX, offY := pw.baseContain(it)
+	return image.Point{
+		X: int(((dx-float64(pw.panX))/float64(pw.zoom)-offX)/s + 0.5),
+		Y: int(((dy-float64(pw.panY))/float64(pw.zoom)-offY)/s + 0.5),
+	}
+}
+
+// stageInput 调整视图的指针与滚轮输入（事件的 X/Y 相对舞台盒子）：
+// 命中手柄拖角、拖图平移、滚轮缩放。
+func (pw *imageEditor) stageInput(ev ui.InputEvent) bool {
+	if pw.mode != 1 {
+		return false
+	}
+	it := pw.page.itemByID(pw.itemID)
+	if it == nil {
+		return false
+	}
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		pw.dragHandle = -1
+		for i := 0; i < 4; i++ {
+			hx, hy := pw.disp(it, pw.corners[i])
+			if math.Hypot(float64(ev.X)-hx, float64(ev.Y)-hy) <= 14 {
+				pw.dragHandle = i
+				break
+			}
+		}
+		if pw.dragHandle >= 0 { // 记录抓取偏移，拖动时手柄跟手不跳
+			hx, hy := pw.disp(it, pw.corners[pw.dragHandle])
+			pw.lastX, pw.lastY = float32(hx)-ev.X, float32(hy)-ev.Y
+			return true
+		}
+		pw.panning, pw.lastX, pw.lastY = true, ev.X, ev.Y
+		return true
+	case ui.InputPointerMove:
+		if pw.dragHandle >= 0 {
+			c := pw.imgAt(it, float64(ev.X)+float64(pw.lastX), float64(ev.Y)+float64(pw.lastY))
+			c.X = min(max(c.X, 0), it.fw)
+			c.Y = min(max(c.Y, 0), it.fh)
+			pw.corners[pw.dragHandle] = c
+			return true
+		}
+		if pw.panning {
+			pw.panX += ev.X - pw.lastX
+			pw.panY += ev.Y - pw.lastY
+			pw.lastX, pw.lastY = ev.X, ev.Y
+			pw.clampPan(it)
+			return true
+		}
+	case ui.InputPointerUp:
+		if pw.dragHandle >= 0 || pw.panning {
+			pw.dragHandle, pw.panning = -1, false
+			return true
+		}
+	case ui.InputScroll:
+		pw.zoomAt(float64(ev.X), float64(ev.Y), math.Exp(float64(ev.DY)*0.004))
+		return true
+	}
+	return false
+}
+
+// zoomAt 以舞台坐标 (px, py) 为锚缩放。
+func (pw *imageEditor) zoomAt(px, py float64, factor float64) {
+	it := pw.page.itemByID(pw.itemID)
+	if it == nil {
+		return
+	}
+	s, offX, offY := pw.baseContain(it)
+	ix := ((px-float64(pw.panX))/float64(pw.zoom) - offX) / s
+	iy := ((py-float64(pw.panY))/float64(pw.zoom) - offY) / s
+	z := math.Min(5, math.Max(1, float64(pw.zoom)*factor))
+	if z == float64(pw.zoom) {
+		return
+	}
+	pw.zoom = float32(z)
+	pw.panX = float32(px - z*(offX+float64(ix)*s))
+	pw.panY = float32(py - z*(offY+float64(iy)*s))
+}
+
+// editStage 调整视图的内容：合成位图（缩放平移后的原图 + 轮廓线 + 手柄圆环）。
+// 全部位图绘制——GPU 与软件渲染表现一致，不再依赖矢量绘制通道。
 func (pw *imageEditor) editStage(c *ui.Context) {
 	t := c.Theme()
 	it := pw.page.itemByID(pw.itemID)
@@ -583,47 +719,119 @@ func (pw *imageEditor) editStage(c *ui.Context) {
 		ui.Text(c, "图片已不在列表中").TextColor(t.TextMuted)
 		return
 	}
-	// 原图在舞台内的 contain 缩放参数
-	scale := math.Min(stageW/float64(it.fw), stageH/float64(it.fh))
-	offX := (stageW - float64(it.fw)*scale) / 2
-	offY := (stageH - float64(it.fh)*scale) / 2
-	disp := func(p image.Point) (float32, float32) {
-		return float32(offX + float64(p.X)*scale), float32(offY + float64(p.Y)*scale)
+	if pw.needCompose(it, t.Accent) {
+		pw.composeEdit(it, t.Accent)
+	}
+	ui.Image(c, pw.editBmp).Fit(ui.Contain).Fill()
+}
+
+// composeEdit 合成调整视图：按 zoom/pan 把原图画进舞台，再叠加
+// 四边形轮廓与四个空心圆手柄。
+func (pw *imageEditor) composeEdit(it *item, accent ui.Color) {
+	ac := color.RGBA{R: accent.R, G: accent.G, B: accent.B, A: 255}
+	if pw.editBuf == nil || pw.editBuf.Bounds().Dx() != int(stageW) || pw.editBuf.Bounds().Dy() != int(stageH) {
+		pw.editBuf = image.NewRGBA(image.Rect(0, 0, int(stageW), int(stageH)))
+	}
+	buf := pw.editBuf
+	for i := range buf.Pix { // 清成全透明
+		buf.Pix[i] = 0
 	}
 
-	ui.Image(c, pw.srcBmp).Fit(ui.Contain).Fill()
+	s, offX, offY := pw.baseContain(it)
+	z := float64(pw.zoom)
+	dx := int(float64(pw.panX) + z*offX)
+	dy := int(float64(pw.panY) + z*offY)
+	dw := int(float64(it.fw)*s*z) + 1
+	dh := int(float64(it.fh)*s*z) + 1
+	draw.ApproxBiLinear.Scale(buf, image.Rect(dx, dy, dx+dw, dy+dh),
+		pw.srcRGBA, pw.srcRGBA.Bounds(), draw.Over, nil)
 
-	// 四边形轮廓连线层：Draw 的画笔坐标是元素本地的（相对本元素左上角）
-	ui.Box(c.Key("quad-lines")).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
-		for e := 0; e < 4; e++ {
-			ax, ay := disp(pw.corners[e])
-			bx, by := disp(pw.corners[(e+1)%4])
-			p.Line(ax, ay, bx, by, 2, t.Accent)
+	var dp [4]image.Point
+	for i := range dp {
+		dp[i] = image.Point{
+			X: int(float64(pw.panX) + z*(offX+float64(pw.corners[i].X)*s)),
+			Y: int(float64(pw.panY) + z*(offY+float64(pw.corners[i].Y)*s)),
 		}
-	})
+	}
+	for e := 0; e < 4; e++ { // 轮廓线
+		stampLine(buf, dp[e], dp[(e+1)%4], 2, ac)
+	}
+	for i := range dp { // 空心圆手柄：外径 16、孔径 ~11
+		stampRing(buf, float64(dp[i].X), float64(dp[i].Y), 8, 2.5, ac)
+	}
 
-	// 四个角点手柄：厚环小孔的空心圆（中心孔小，便于精确钉在纸角）
-	for i := 0; i < 4; i++ {
-		i := i
-		hx, hy := disp(pw.corners[i])
-		h := ui.Column(c.Key(fmt.Sprintf("handle-%d", i))).
-			Width(handleSize).Height(handleSize).Radius(handleSize / 2).
-			Border(7, t.Accent)
-		h.Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).
-			Left(hx - handleSize/2).Top(hy - handleSize/2)
-		if dx, dy, held := h.Dragged(); held {
-			cx := pw.corners[i].X + int(float64(dx)/scale+0.5)
-			cy := pw.corners[i].Y + int(float64(dy)/scale+0.5)
-			cx = min(max(cx, 0), it.fw)
-			cy = min(max(cy, 0), it.fh)
-			pw.corners[i] = image.Point{X: cx, Y: cy}
-			pw.dirty = true
+	pw.editBmp = ui.NewBitmap(buf)
+	pw.lastSig = editSig{
+		quad: pw.corners, zoom: pw.zoom, panX: pw.panX, panY: pw.panY,
+		version: pw.version, accent: accent,
+	}
+}
+
+// needCompose 判断调整视图是否需要重新合成。
+func (pw *imageEditor) needCompose(it *item, accent ui.Color) bool {
+	if pw.editBmp == nil || !pw.srcReady {
+		return true
+	}
+	sig := editSig{
+		quad: pw.corners, zoom: pw.zoom, panX: pw.panX, panY: pw.panY,
+		version: pw.version, accent: accent,
+	}
+	return sig != pw.lastSig
+}
+
+// stampDisc 在位图上画实心圆。
+func stampDisc(buf *image.RGBA, cx, cy, r float64, c color.RGBA) {
+	x0, x1 := int(cx-r), int(cx+r)
+	y0, y1 := int(cy-r), int(cy+r)
+	for y := y0; y <= y1; y++ {
+		for x := x0; x <= x1; x++ {
+			if x < 0 || y < 0 || x >= buf.Bounds().Dx() || y >= buf.Bounds().Dy() {
+				continue
+			}
+			ddx, ddy := float64(x)-cx, float64(y)-cy
+			if ddx*ddx+ddy*ddy <= r*r {
+				i := y*buf.Stride + x*4
+				buf.Pix[i], buf.Pix[i+1], buf.Pix[i+2] = c.R, c.G, c.B
+				buf.Pix[i+3] = 255
+			}
 		}
 	}
 }
 
+// stampLine 画粗线段（沿线段逐点盖圆）。
+func stampLine(buf *image.RGBA, a, b image.Point, r float64, c color.RGBA) {
+	steps := 2 + int(math.Hypot(float64(b.X-a.X), float64(b.Y-a.Y)))
+	for s := 0; s <= steps; s++ {
+		t := float64(s) / float64(steps)
+		x := float64(a.X) + (float64(b.X)-float64(a.X))*t
+		y := float64(a.Y) + (float64(b.Y)-float64(a.Y))*t
+		stampDisc(buf, x, y, r, c)
+	}
+}
+
+// stampRing 画空心圆环：沿圆周逐点盖小圆（环厚 = 2×stamp 半径）。
+func stampRing(buf *image.RGBA, cx, cy, r, sr float64, c color.RGBA) {
+	const seg = 32
+	for i := 0; i < seg; i++ {
+		a := float64(i) / seg * 2 * math.Pi
+		stampDisc(buf, cx+r*math.Cos(a), cy+r*math.Sin(a), sr, c)
+	}
+}
+
+// clampPan 平移限位：保证图像与舞台始终有可见交集。
+func (pw *imageEditor) clampPan(it *item) {
+	s, _, _ := pw.baseContain(it)
+	imgW := float64(it.fw) * s * float64(pw.zoom)
+	imgH := float64(it.fh) * s * float64(pw.zoom)
+	pw.panX = float32(math.Min(stageW-60, math.Max(60-imgW, float64(pw.panX))))
+	pw.panY = float32(math.Min(stageH-60, math.Max(60-imgH, float64(pw.panY))))
+}
+
 // enterAdjust 进入调整模式：准备原图展示位图与初始四角。
 func (pw *imageEditor) enterAdjust() {
+	if pw.zoom < 1 {
+		pw.zoom = 1
+	}
 	it := pw.page.itemByID(pw.itemID)
 	if it == nil || it.small == nil {
 		return
@@ -642,7 +850,11 @@ func (pw *imageEditor) enterAdjust() {
 		}
 	}
 	if !pw.srcReady {
-		pw.srcBmp = ui.NewBitmap(downscale(it.small, 1600))
+		if src, err := decodeImageFile(it.path); err == nil {
+			pw.srcRGBA = downscale(src, 1600)
+		} else {
+			pw.srcRGBA = downscale(it.small, 1600)
+		}
 		pw.srcReady = true
 	}
 }
@@ -731,7 +943,7 @@ func (p *page) openEditor(it *item) {
 		pw.win.Focus()
 		return
 	}
-	pw := &imageEditor{page: p, itemID: it.id, title: it.name, path: it.path}
+	pw := &imageEditor{page: p, itemID: it.id, title: it.name, path: it.path, zoom: 1}
 	pw.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:     it.name,
 		Width:     824,
