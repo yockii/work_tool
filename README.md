@@ -21,8 +21,11 @@ go run .
 ## 构建
 
 ```bash
-go build -trimpath -ldflags="-s -w" -o work_tool.exe .
+go build -trimpath -ldflags="-s -w -H=windowsgui" -o work_tool.exe .
 ```
+
+（`-H=windowsgui` 是 Windows 专属：GUI 子系统，双击运行不弹黑控制台；
+Linux/macOS 构建时去掉该参数。）
 
 ## 已有工具
 

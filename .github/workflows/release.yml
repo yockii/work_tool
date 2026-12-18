@@ -14,10 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, goos: windows, goarch: amd64, ext: .exe }
-          - { os: ubuntu-latest,  goos: linux,  goarch: amd64, ext: "" }
-          - { os: macos-latest,   goos: darwin, goarch: arm64, ext: "" }
-          - { os: macos-latest,   goos: darwin, goarch: amd64, ext: "" }
+          - { os: windows-latest, goos: windows, goarch: amd64, ext: .exe, ldflags: "-s -w -H=windowsgui" }
+          - { os: ubuntu-latest,  goos: linux,  goarch: amd64, ext: "",     ldflags: "-s -w" }
+          - { os: macos-latest,   goos: darwin, goarch: arm64, ext: "",     ldflags: "-s -w" }
+          - { os: macos-latest,   goos: darwin, goarch: amd64, ext: "",     ldflags: "-s -w" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -26,8 +26,9 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Windows 加 -H=windowsgui：GUI 子系统，双击运行不再弹出黑控制台
       - name: Build
-        run: go build -trimpath -ldflags "-s -w" -o work_tool-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} .
+        run: go build -trimpath -ldflags "${{ matrix.ldflags }}" -o work_tool-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }} .
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
