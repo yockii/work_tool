@@ -507,7 +507,7 @@ type imageEditor struct {
 // 调整视图的固定舞台尺寸（坐标换算以此为准，窗口缩放不影响）。
 const (
 	stageW, stageH = 780.0, 820.0
-	handleSize     = 26.0
+	handleSize     = 20.0
 )
 
 // itemByID 按 id 查找条目；已删除时返回 nil。
@@ -593,22 +593,22 @@ func (pw *imageEditor) editStage(c *ui.Context) {
 
 	ui.Image(c, pw.srcBmp).Fit(ui.Contain).Fill()
 
-	// 四边形轮廓连线层：Painter 坐标是窗口相对的，r 是本元素在窗口中的位置
+	// 四边形轮廓连线层：Draw 的画笔坐标是元素本地的（相对本元素左上角）
 	ui.Box(c.Key("quad-lines")).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
 		for e := 0; e < 4; e++ {
 			ax, ay := disp(pw.corners[e])
 			bx, by := disp(pw.corners[(e+1)%4])
-			p.Line(r.X+ax, r.Y+ay, r.X+bx, r.Y+by, 2, t.Accent)
+			p.Line(ax, ay, bx, by, 2, t.Accent)
 		}
 	})
 
-	// 四个角点手柄：小号空心圆（Attach 绝对定位到舞台坐标）
+	// 四个角点手柄：厚环小孔的空心圆（中心孔小，便于精确钉在纸角）
 	for i := 0; i < 4; i++ {
 		i := i
 		hx, hy := disp(pw.corners[i])
 		h := ui.Column(c.Key(fmt.Sprintf("handle-%d", i))).
 			Width(handleSize).Height(handleSize).Radius(handleSize / 2).
-			Background(ui.RGBA(245, 158, 11, 0.25)).Border(2, t.Accent)
+			Border(7, t.Accent)
 		h.Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).
 			Left(hx - handleSize/2).Top(hy - handleSize/2)
 		if dx, dy, held := h.Dragged(); held {
