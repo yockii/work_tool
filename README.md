@@ -1,4 +1,4 @@
-# work_tool（办公小工具箱）
+# <img src="assets/icon.png" width="28" align="top">&nbsp; work_tool（办公小工具箱）
 
 基于 [MyGo](https://github.com/egoist/mygo) 原生 UI（纯 Go，无 WebView、无 cgo）
 的办公小工具集合。主窗口是启动器，点击工具卡片弹出独立工具窗口；
@@ -25,7 +25,19 @@ go build -trimpath -ldflags="-s -w -H=windowsgui" -o work_tool.exe .
 ```
 
 （`-H=windowsgui` 是 Windows 专属：GUI 子系统，双击运行不弹黑控制台；
-Linux/macOS 构建时去掉该参数。）
+Linux/macOS 构建时去掉该参数。根目录的 `resource_windows_amd64.syso`
+携带应用图标 / 版本信息 / DPI 清单，`go build` 会自动链接。）
+
+## 图标
+
+源文件 [assets/icon.svg](assets/icon.svg)，重新生成 ICO/PNG：
+
+```bash
+go run ./cmd/genicon
+```
+
+Windows 资源对象（.syso）由 goversioninfo 从 `assets/versioninfo.json`
+生成：`goversioninfo -o resource_windows_amd64.syso assets/versioninfo.json`。
 
 ## 已有工具
 

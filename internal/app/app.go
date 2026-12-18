@@ -20,6 +20,7 @@ var (
 // App 是整个应用：主窗口启动器 + 已打开的工具窗口。
 type App struct {
 	launcher *mygo.Window
+	icon     []byte
 	tools    map[string]*toolWindow
 }
 
@@ -34,8 +35,14 @@ type toolWindow struct {
 // New 创建应用状态。
 func New() *App { return &App{tools: map[string]*toolWindow{}} }
 
+// SetIcon 设置应用图标（PNG），创建窗口时设置任务栏图标。
+func (a *App) SetIcon(icon []byte) { a.icon = icon }
+
 // SetLauncher 由 main 在创建主窗口后调用。
-func (a *App) SetLauncher(w *mygo.Window) { a.launcher = w }
+func (a *App) SetLauncher(w *mygo.Window) {
+	a.launcher = w
+	_ = w.SetIcon(a.icon)
+}
 
 // Open 打开一个工具的独立窗口；已打开则聚焦已有窗口。
 func (a *App) Open(t registry.Tool) {
@@ -54,6 +61,7 @@ func (a *App) Open(t registry.Tool) {
 		Frameless: true,
 		Content:   ui.View(tw.view),
 	})
+	_ = tw.win.SetIcon(a.icon)
 	tw.page.SetWindow(tw.win)
 	a.tools[t.ID] = tw
 	tw.win.OnClosed(func() { delete(a.tools, t.ID) })
