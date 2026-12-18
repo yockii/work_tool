@@ -1,0 +1,130 @@
+// Package app 负责应用结构：主窗口是工具启动器，
+// 每个工具弹出独立的自绘标题栏窗口。
+package app
+
+import (
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/yockii/work_tool/internal/registry"
+)
+
+// 标题栏图标（SVG 随文本颜色渲染）。
+var (
+	iconPin   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`))
+	iconPinOn = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`))
+	iconMin   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>`))
+	iconClose = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`))
+)
+
+// App 是整个应用：主窗口启动器 + 已打开的工具窗口。
+type App struct {
+	launcher *mygo.Window
+	tools    map[string]*toolWindow
+}
+
+// toolWindow 是一个独立的工具窗口。
+type toolWindow struct {
+	win    *mygo.Window
+	tool   registry.Tool
+	page   registry.Page
+	pinned bool
+}
+
+// New 创建应用状态。
+func New() *App { return &App{tools: map[string]*toolWindow{}} }
+
+// SetLauncher 由 main 在创建主窗口后调用。
+func (a *App) SetLauncher(w *mygo.Window) { a.launcher = w }
+
+// Open 打开一个工具的独立窗口；已打开则聚焦已有窗口。
+func (a *App) Open(t registry.Tool) {
+	if tw, ok := a.tools[t.ID]; ok {
+		tw.win.Focus()
+		return
+	}
+	tw := &toolWindow{tool: t, page: t.NewPage()}
+	tw.win = mygo.NewWindow(mygo.WindowOptions{
+		Title:     t.Name, // 任务栏标题
+		Width:     880,
+		Height:    620,
+		MinWidth:  720,
+		MinHeight: 480,
+		StateKey:  "tool-" + t.ID, // 记住窗口位置与大小
+		Frameless: true,
+		Content:   ui.View(tw.view),
+	})
+	tw.page.SetWindow(tw.win)
+	a.tools[t.ID] = tw
+	tw.win.OnClosed(func() { delete(a.tools, t.ID) })
+}
+
+// View 构建主窗口（启动器）界面：工具入口卡片网格。
+func (a *App) View(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Fill().Padding(28).Gap(18).Children(func() {
+		ui.Column(c).Gap(4).Children(func() {
+			ui.Text(c, "办公小工具箱").FontSize(24).Bold()
+			ui.Text(c, "点击卡片打开独立工具窗口").FontSize(13).TextColor(t.TextMuted)
+		})
+		ui.Grid(c).Grow(1).Columns(4).Gap(14).Children(func() {
+			for _, tool := range registry.All() {
+				card := ui.Column(c.Key(tool.ID)).Height(140).Padding(12).Gap(10).
+					Radius(10).Border(1, t.Border).Background(t.Surface).Center()
+				if card.Hovered() {
+					card.Border(1, t.Accent)
+				}
+				if card.Clicked() {
+					a.Open(tool)
+				}
+				card.Children(func() {
+					ui.Icon(c, tool.Icon).Width(42).Height(42)
+					ui.Text(c, tool.Name).FontSize(13)
+				})
+			}
+		})
+	})
+}
+
+// view 构建工具窗口：自绘标题栏（工具名 + 置顶/最小化/关闭）+ 工具界面。
+func (tw *toolWindow) view(c *ui.Context) {
+	t := c.Theme()
+	ui.Column(c).Fill().Children(func() {
+		// 注意：这里不能用 Fill()（那是占满父容器整个 content box，双轴），
+		// Row 在 Column 里会自动拉伸到整行宽度；固定高度让内容垂直居中
+		ui.Row(c).Height(40).Padding(0, 6, 0, 12).Gap(6).Children(func() {
+			// 工具名和空白区都可拖动窗口（双击最大化由框架处理）
+			ui.Text(c, tw.tool.Name).FontSize(13).Bold().DragWindow()
+			ui.Text(c, "").Grow(1).DragWindow()
+			tw.iconBtn(c, "pin", func() {
+				if tw.pinned {
+					ui.Icon(c, iconPinOn)
+				} else {
+					ui.Icon(c, iconPin)
+				}
+			}, func() {
+				tw.pinned = !tw.pinned
+				tw.win.SetAlwaysOnTop(tw.pinned)
+			})
+			tw.iconBtn(c, "min", func() { ui.Icon(c, iconMin) }, func() { tw.win.Minimize() })
+			tw.iconBtn(c, "close", func() { ui.Icon(c, iconClose) }, func() { tw.win.Close() })
+		})
+		ui.Row(c).Height(1).Background(t.Border) // 标题栏底部分隔线
+		// Grow(1) 让页面占标题栏以下的剩余高度；页面根部用 Fill() 填满它
+		ui.Column(c).Grow(1).Children(func() {
+			tw.page.View(c)
+		})
+	})
+}
+
+// iconBtn 是标题栏用的扁平图标按钮：无底色，悬停时浮现，与系统标题栏观感一致。
+func (tw *toolWindow) iconBtn(c *ui.Context, key string, icon func(), onClick func()) {
+	btn := ui.Column(c.Key(key)).Width(36).Height(28).Radius(6).Center()
+	if btn.Hovered() {
+		btn.Background(c.Theme().Surface)
+	}
+	btn.Children(icon)
+	if btn.Clicked() {
+		onClick()
+	}
+}
