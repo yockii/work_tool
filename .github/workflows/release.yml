@@ -17,8 +17,9 @@ jobs:
         include:
           - { os: windows-latest, platform: windows/amd64 }
           - { os: ubuntu-latest,  platform: linux/amd64 }
-          - { os: macos-latest,   platform: darwin/arm64 }
-          - { os: macos-latest,   platform: darwin/amd64 }
+          # 两个 macOS 目标合并在一个 job：双 job 同时排队曾因等不到
+          # macOS 运行器被取消（15 分钟后 cancelled）
+          - { os: macos-latest,   platform: "darwin/arm64,darwin/amd64" }
     runs-on: ${{ matrix.os }}
     env:
       GH_TOKEN: ${{ github.token }}
