@@ -1,20 +1,34 @@
 // Package img2pdf 提供图片转 PDF 工具：拖入或选择图片，调整顺序后
 // 按顺序合并导出为一个 PDF，每张图片独占一页（页面尺寸随图片）。
+// 支持拍照矫正（纸张检测 + 透视拉正）与扫描增强（背景压白）。
 package img2pdf
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"golang.org/x/image/draw"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 
+	"github.com/yockii/work_tool/internal/docscan"
 	"github.com/yockii/work_tool/internal/registry"
+
+	// 图片解码注册（预览与矫正用；导出兜底走 pdfcpu 自己的解码）
+	_ "golang.org/x/image/bmp"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
+	_ "image/gif"
+	_ "image/jpeg"
 )
 
 // pdfcpu 支持导入的图片扩展名（小写、含点）。
@@ -40,11 +54,17 @@ func init() {
 
 // item 是列表里的一张图片。
 type item struct {
-	id    int        // 界面元素 Key 用，不随增删变化
+	id    int
 	path  string
 	name  string
-	thumb *ui.Bitmap // 异步解码的缩略图；nil 表示尚未完成或解码失败
-	bad   bool       // 缩略图解码失败（不影响导出）
+	thumb *ui.Bitmap // 异步生成的预览图；nil 表示尚未完成或解码失败
+	bad   bool       // 原图无法解码（不影响导出，导出走 pdfcpu）
+
+	// 拍照矫正
+	small  *image.RGBA    // ≤800px 的降采样原图（预览与检测用）
+	fw, fh int            // 原图分辨率
+	quad   [4]image.Point // 纸张四角（原图坐标）
+	rectOK bool           // 检测成功
 }
 
 // page 是图片转 PDF 工具的界面状态。
@@ -55,10 +75,13 @@ type page struct {
 	pending   []func() // 构建期间攒下的状态变更，下一帧构建前统一执行
 	exporting bool
 	status    string
+
+	rectifyOn bool // 拍照矫正（透视拉正 + 裁背景）
+	enhanceOn bool // 扫描增强（背景压白）
 }
 
 func newPage() *page {
-	return &page{}
+	return &page{rectifyOn: true, enhanceOn: true}
 }
 
 // SetWindow 在工具窗口创建后注入窗口引用。
@@ -85,6 +108,8 @@ func (p *page) View(c *ui.Context) {
 	}
 	t := c.Theme()
 	ui.Column(c).Fill().Padding(20).Gap(14).Children(func() {
+		// 操作行：勾选框的变更在构建中就能感知，排到下一帧重新处理
+		prevRectify, prevEnhance := p.rectifyOn, p.enhanceOn
 		ui.Row(c).Gap(10).Children(func() {
 			if ui.PrimaryButton(c.Key("add"), "添加图片").Clicked() {
 				p.later(p.pick) // 对话框会阻塞主线程，排到帧外打开
@@ -96,7 +121,12 @@ func (p *page) View(c *ui.Context) {
 				})
 			}
 			ui.Textf(c, "共 %d 张", len(p.items)).TextColor(t.TextMuted)
+			ui.Checkbox(c.Key("rectify"), &p.rectifyOn, "拍照矫正")
+			ui.Checkbox(c.Key("enhance"), &p.enhanceOn, "扫描增强")
 		})
+		if p.rectifyOn != prevRectify || p.enhanceOn != prevEnhance {
+			p.later(func() { p.reprocessAll() })
+		}
 		p.dropZone(c)
 		if len(p.items) > 0 {
 			p.list(c)
@@ -129,7 +159,7 @@ func (p *page) dropZone(c *ui.Context) {
 	}
 	zone.Children(func() {
 		ui.Text(c, "把图片拖到这里").FontSize(14).Bold()
-		ui.Text(c, "支持 jpg / png / webp / tiff / avif，可一次拖入多张").
+		ui.Text(c, "支持拍照件自动矫正；jpg / png / webp / tiff / avif，可多张").
 			FontSize(12).TextColor(t.TextMuted)
 	})
 	if paths := zone.DroppedFiles(); len(paths) > 0 {
@@ -199,7 +229,7 @@ func (p *page) pick() {
 	p.addFiles(paths)
 }
 
-// addFiles 加入新图片（按扩展名过滤、去重），并后台解码缩略图。
+// addFiles 加入新图片（按扩展名过滤、去重），并后台处理（解码 + 检测 + 预览）。
 func (p *page) addFiles(paths []string) {
 	fresh := p.filterNew(paths)
 	if len(fresh) == 0 {
@@ -209,7 +239,7 @@ func (p *page) addFiles(paths []string) {
 	p.status = ""
 	for _, it := range fresh {
 		go func() {
-			p.decodeThumb(it)
+			p.prepare(it)
 			p.win.Invalidate()
 		}()
 	}
@@ -232,15 +262,98 @@ func (p *page) filterNew(paths []string) []*item {
 	return fresh
 }
 
-// decodeThumb 在后台读取并解码缩略图。
-func (p *page) decodeThumb(it *item) {
+// prepare 在后台读取原图：解码、降采样、检测纸张四角、按当前开关生成预览。
+func (p *page) prepare(it *item) {
 	data, err := os.ReadFile(it.path)
+	var src image.Image
 	if err == nil {
-		it.thumb, err = ui.DecodeBitmapScaled(data, 320)
+		src, _, err = image.Decode(bytes.NewReader(data))
 	}
 	if err != nil {
-		it.bad = true
+		it.bad = true // 预览失败；导出仍可交给 pdfcpu 解码
+		return
 	}
+	b := src.Bounds()
+	it.fw, it.fh = b.Dx(), b.Dy()
+	it.small = downscale(src, 800)
+
+	if q, ok := docscan.Detect(it.small); ok {
+		sx := float64(it.fw) / float64(it.small.Bounds().Dx())
+		sy := float64(it.fh) / float64(it.small.Bounds().Dy())
+		for i := range q {
+			q[i].X = int(float64(q[i].X) * sx)
+			q[i].Y = int(float64(q[i].Y) * sy)
+		}
+		it.quad = q
+		it.rectOK = true
+	}
+	p.rebuildThumb(it)
+}
+
+// rebuildThumb 按当前开关重建条目预览图（矫正 + 增强）。
+func (p *page) rebuildThumb(it *item) {
+	if it.small == nil {
+		return
+	}
+	var img *image.RGBA
+	switch {
+	case p.rectifyOn && it.rectOK:
+		img = docscan.Rectify(it.small, p.smallQuad(it), 0, 0)
+		if p.enhanceOn {
+			img = docscan.Enhance(img)
+		}
+	case p.enhanceOn:
+		img = docscan.Enhance(it.small)
+	default:
+		img = it.small
+	}
+	it.thumb = ui.NewBitmap(downscale(img, 320))
+}
+
+// smallQuad 把原图坐标的四角换算到降采样图坐标。
+func (p *page) smallQuad(it *item) [4]image.Point {
+	sq := it.quad
+	sx := float64(it.small.Bounds().Dx()) / float64(it.fw)
+	sy := float64(it.small.Bounds().Dy()) / float64(it.fh)
+	for i := range sq {
+		sq[i].X = int(float64(sq[i].X) * sx)
+		sq[i].Y = int(float64(sq[i].Y) * sy)
+	}
+	return sq
+}
+
+// reprocessAll 开关变化后按新开关重建全部条目预览。
+func (p *page) reprocessAll() {
+	for _, it := range p.items {
+		if it.small == nil {
+			continue // 尚未 prepare 完的条目由 prepare 按新开关出图
+		}
+		it := it
+		go func() {
+			p.rebuildThumb(it)
+			p.win.Invalidate()
+		}()
+	}
+}
+
+// downscale 等比缩到最长边 ≤maxSide（不放大）。
+func downscale(src image.Image, maxSide int) *image.RGBA {
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	scale := 1.0
+	if m := max(w, h); m > maxSide {
+		scale = float64(maxSide) / float64(m)
+	}
+	dw, dh := int(float64(w)*scale), int(float64(h)*scale)
+	if dw < 1 {
+		dw = 1
+	}
+	if dh < 1 {
+		dh = 1
+	}
+	out := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	draw.ApproxBiLinear.Scale(out, out.Bounds(), src, b, draw.Over, nil)
+	return out
 }
 
 // move 把第 from 项移动到第 to 项的位置。
@@ -282,6 +395,28 @@ func (p *page) export() {
 	p.exporting = true
 	p.status = "正在导出…"
 	go func() {
+		// 矫正开启时逐张生成矫正图（临时目录），失败的单张回退原图
+		if p.rectifyOn {
+			tmp, err := os.MkdirTemp("", "work-tool-export-")
+			if err == nil {
+				defer os.RemoveAll(tmp)
+				for i, it := range p.items {
+					p.win.Update(func() {
+						p.status = fmt.Sprintf("正在处理第 %d/%d 张…", i+1, len(paths))
+					})
+					if !it.rectOK {
+						continue
+					}
+					if f, err := p.exportImage(it, tmp); err == nil {
+						paths[i] = f
+					} else {
+						p.win.Update(func() {
+							p.status = fmt.Sprintf("第 %d 张矫正失败，使用原图", i+1)
+						})
+					}
+				}
+			}
+		}
 		err := api.ImportImagesFile(context.Background(), paths, out, api.DefaultImportConfig(), nil)
 		p.exporting = false
 		if err != nil {
@@ -291,6 +426,30 @@ func (p *page) export() {
 		}
 		p.win.Invalidate()
 	}()
+}
+
+// exportImage 把原图按四角透视矫正（可选增强）写入临时 PNG。
+func (p *page) exportImage(it *item, dir string) (string, error) {
+	data, err := os.ReadFile(it.path)
+	if err != nil {
+		return "", err
+	}
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	outW, outH := docscan.OutputSize(it.quad)
+	img := docscan.Rectify(src, it.quad, outW, outH)
+	if p.enhanceOn {
+		img = docscan.Enhance(img)
+	}
+	f := filepath.Join(dir, fmt.Sprintf("%04d-%s.png",
+		it.id, strings.TrimSuffix(it.name, filepath.Ext(it.name))))
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		return "", err
+	}
+	return f, os.WriteFile(f, b.Bytes(), 0o644)
 }
 
 func (p *page) exportLabel() string {
