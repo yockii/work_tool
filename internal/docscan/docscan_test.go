@@ -7,9 +7,13 @@ import (
 	"testing"
 )
 
-// synthScene 渲染一张“桌面上的纸”的合成照片：给定纸张四角（画布坐标）、
-// 纸张逻辑尺寸，纸面上画横条纹模拟文字行，桌面加噪声。返回画布与四角。
+// synthScene 渲染一张“桌面上的纸”的合成照片（默认偏灰的木色桌面）。
 func synthScene(w, h int, quad [4]image.Point, pw, ph int, noise bool) (*image.RGBA, [4]image.Point) {
+	return synthSceneDesk(w, h, quad, pw, ph, noise, [3]uint8{150, 120, 90})
+}
+
+// synthSceneDesk 同 synthScene，桌面颜色可指定。
+func synthSceneDesk(w, h int, quad [4]image.Point, pw, ph int, noise bool, desk [3]uint8) (*image.RGBA, [4]image.Point) {
 	// canvas 像素 → 纸面 uv 的单应：canvas 四角处 = quad，纸面角 = (0,0)-(pw,ph)
 	dstC := [4]vec{
 		{float64(quad[0].X), float64(quad[0].Y)},
@@ -28,12 +32,13 @@ func synthScene(w, h int, quad [4]image.Point, pw, ph int, noise bool) (*image.R
 			var c color.RGBA
 			switch {
 			case u < 0 || v < 0 || u >= float64(pw) || v >= float64(ph):
-				// 桌面：偏灰的木色 + 噪声
+				// 桌面：指定颜色 + 噪声
 				n := 0.0
 				if noise {
 					n = (rng.Float64() - 0.5) * 40
 				}
-				c = color.RGBA{clamp8(150 + n), clamp8(120 + n), clamp8(90 + n), 255}
+				c = color.RGBA{clamp8(float64(desk[0]) + n), clamp8(float64(desk[1]) + n),
+					clamp8(float64(desk[2]) + n), 255}
 			default:
 				if v >= 100 && v < float64(ph)-100 && int(v)%80 < 26 {
 					// 文字条：深灰
@@ -123,6 +128,26 @@ func TestEnhance(t *testing.T) {
 	// 文字条：v∈[160,186)（80 取模），取中间 y=170
 	if lumAt(enhanced, 500, 170) > 140 {
 		t.Fatalf("增强后文字条亮度 %d，应保持深色", lumAt(enhanced, 500, 170))
+	}
+}
+
+// TestDetectBrightDesk 浅色偏色桌面（亮度接近纸张）：单靠亮度分不开，
+// 依赖饱和度维度把纸从木纹桌面上分离出来（用户实测翻车的场景）。
+func TestDetectBrightDesk(t *testing.T) {
+	w, h := 1200, 900
+	gt := [4]image.Point{{300, 150}, {950, 120}, {990, 760}, {260, 700}}
+	scene, _ := synthSceneDesk(w, h, gt, 1000, 1100, true, [3]uint8{215, 190, 155})
+
+	got, ok := Detect(scene)
+	if !ok {
+		t.Fatal("浅色桌面上未检出纸张四角")
+	}
+	tol := float64(max(w, h)) * 0.04
+	for i := 0; i < 4; i++ {
+		if d := dist(got[i], gt[i]); d > tol {
+			t.Fatalf("第 %d 角偏差过大: got %v, want %v, dist %.1f > %.1f",
+				i, got[i], gt[i], d, tol)
+		}
 	}
 }
 

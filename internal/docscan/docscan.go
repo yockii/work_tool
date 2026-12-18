@@ -12,6 +12,9 @@ import (
 
 // Detect 在照片中寻找最大的亮色纸张区域，返回按 左上、右上、右下、左下
 // 排列的四角（原图坐标）。找不到合理的四边形时 ok 为 false。
+//
+// 两级策略：先“低饱和 + 亮”（纸 vs 彩色桌面/木纹），失败再退“仅亮度”
+// （纸 vs 深色背景）。
 func Detect(src image.Image) (quad [4]image.Point, ok bool) {
 	w, h := src.Bounds().Dx(), src.Bounds().Dy()
 	if w < 16 || h < 16 {
@@ -29,24 +32,64 @@ func Detect(src image.Image) (quad [4]image.Point, ok bool) {
 	}
 	small := resize(src, dw, dh)
 
-	// 亮度 + 模糊稳定直方图 + Otsu 阈值 → 亮色纸张掩膜
-	// （先模糊：逐像素噪声会摊平直方图，纸张占比小时 Otsu 会错切到噪声里）
-	lum := luminance(small)
-	lum = blurU8(lum, dw, dh, 3)
+	// 亮度/饱和度各自模糊（逐像素噪声会摊平直方图，模糊后 Otsu 才稳）
+	lum := blurU8(luminance(small), dw, dh, 3)
+	sat := blurU8(saturation(small), dw, dh, 3)
 	if lumStdDev(lum) < 15 {
 		return quad, false // 亮度几乎均匀（无纸/糊图），没有可分的目标
 	}
+
+	// 1) 低饱和 + 亮：纸是中性白，桌面/木纹亮但偏色
+	if q, found := tryQuad(satFilterMask(lum, sat, dw, dh), dw, dh, scale); found {
+		return q, true
+	}
+	// 2) 仅亮度：纸 vs 深色背景（黑白场景饱和度无效时的回退）
+	if q, found := tryQuad(brightMask(lum, dw, dh), dw, dh, scale); found {
+		return q, true
+	}
+	return quad, false
+}
+
+// satFilterMask 低饱和且亮的像素（纸张）。
+func satFilterMask(lum, sat []uint8, dw, dh int) []bool {
+	thV := uint8(otsu(lum))
+	thS := uint8(otsu(sat))
+	mask := make([]bool, dw*dh)
+	on := 0
+	for i := range mask {
+		if lum[i] >= thV && sat[i] <= thS {
+			mask[i] = true
+			on++
+		}
+	}
+	if on > dw*dh*85/100 || on < dw*dh*5/100 {
+		return nil // 阈值没 isolate 出纸张
+	}
+	return mask
+}
+
+// brightMask 仅按亮度的纸张掩膜（回退）。
+func brightMask(lum []uint8, dw, dh int) []bool {
 	th := uint8(otsu(lum))
 	mask := make([]bool, dw*dh)
 	on := 0
 	for i, v := range lum {
-		mask[i] = v >= th
-		if mask[i] {
+		if v >= th {
+			mask[i] = true
 			on++
 		}
 	}
-	if on > dw*dh*85/100 {
-		return quad, false // 掩膜覆盖全图：阈值没 isolate 出纸张（纸张太小/太暗）
+	if on > dw*dh*85/100 || on < dw*dh*5/100 {
+		return nil
+	}
+	return mask
+}
+
+// tryQuad 从掩膜走形态学 → 联通域 → 凸包 → 四边形 → 校验的完整链路。
+func tryQuad(mask []bool, dw, dh int, scale float64) ([4]image.Point, bool) {
+	var quad [4]image.Point
+	if mask == nil {
+		return quad, false
 	}
 	closeMask(mask, dw, dh, 12)
 	erodeMask(mask, dw, dh, 12)
@@ -56,12 +99,17 @@ func Detect(src image.Image) (quad [4]image.Point, ok bool) {
 		return quad, false // 纸张占比太小，检测不可靠
 	}
 
-	q := maxQuad(convexHull(region))
+	hull := convexHull(region)
+	q, idx := maxQuad(hull)
 	if q == nil || !quadPlausible(q, dw, dh) {
 		return quad, false
 	}
+	refined := refineCorners(hull, idx, *q, math.Max(float64(dw), float64(dh)))
+	if !quadPlausible(&refined, dw, dh) {
+		refined = *q
+	}
 
-	ordered := orderCorners(*q)
+	ordered := orderCorners(refined)
 	for i := range ordered {
 		quad[i] = image.Point{
 			X: int(float64(ordered[i].X) / scale + 0.5),
@@ -107,6 +155,23 @@ type vec struct{ X, Y float64 }
 
 func (v vec) len() float64 {
 	return math.Sqrt(v.X*v.X + v.Y*v.Y)
+}
+
+// saturation 计算每像素饱和度（(max-min)*255/max，0-255）。
+// 纸张是中性白（S 低），桌面/木纹亮但偏色（S 高），两者由此区分。
+func saturation(img *image.RGBA) []uint8 {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	out := make([]uint8, w*h)
+	for i := range out {
+		p := img.Pix[i*4:]
+		mx := max(max(p[0], p[1]), p[2])
+		mn := min(min(p[0], p[1]), p[2])
+		if mx == 0 {
+			continue
+		}
+		out[i] = uint8(uint32(mx-mn) * 255 / uint32(mx))
+	}
+	return out
 }
 
 // luminance 计算每像素亮度（0-255）。
@@ -343,10 +408,10 @@ func sortPoints(pts []image.Point) {
 	})
 }
 
-// maxQuad 在凸包点中暴力搜索面积最大的四边形（点数先抽稀到 ≤48）。
-func maxQuad(hull []image.Point) *[4]image.Point {
-	// 抽稀：凸包沿边密集，隔点取样足够逼近角点
-	for len(hull) > 48 {
+// maxQuad 在凸包点中搜索面积最大的四边形（抽稀到 ≤96 点），
+// 返回四角及其在凸包中的下标（供角点细化取邻边散点）。
+func maxQuad(hull []image.Point) (best *[4]image.Point, bestIdx [4]int) {
+	for len(hull) > 96 {
 		var thin []image.Point
 		for i := 0; i < len(hull); i += 2 {
 			thin = append(thin, hull[i])
@@ -355,9 +420,8 @@ func maxQuad(hull []image.Point) *[4]image.Point {
 	}
 	n := len(hull)
 	if n < 4 {
-		return nil
+		return nil, bestIdx
 	}
-	var best *[4]image.Point
 	bestArea := 0.0
 	for a := 0; a < n-3; a++ {
 		for b := a + 1; b < n-2; b++ {
@@ -371,12 +435,88 @@ func maxQuad(hull []image.Point) *[4]image.Point {
 						bestArea = ar
 						cp := q
 						best = &cp
+						bestIdx = [4]int{a, b, c, d}
 					}
 				}
 			}
 		}
 	}
-	return best
+	return best, bestIdx
+}
+
+// refineCorners 用每个角两侧边缘散点的最小二乘拟合直线相交来细化角点，
+// 消除形态学闭运算圆角与凸包抽稀带来的角点内缩。退化时保留原角点。
+func refineCorners(hull []image.Point, idx [4]int, orig [4]image.Point, maxDim float64) [4]image.Point {
+	n := len(hull)
+	if n < 8 {
+		return orig
+	}
+	var out [4]image.Point
+	for k := 0; k < 4; k++ {
+		i, prev, next := idx[k], idx[(k+3)%4], idx[(k+1)%4]
+		l1 := fitEdge(collectEdge(hull, i, prev, -1, 12))
+		l2 := fitEdge(collectEdge(hull, i, next, +1, 12))
+		p, ok := intersectLines(l1, l2)
+		if !ok {
+			out[k] = orig[k]
+			continue
+		}
+		// 交点跑飞（>15% 画布尺寸）视为拟合失败
+		if dist(p, orig[k]) > 0.15*maxDim {
+			out[k] = orig[k]
+			continue
+		}
+		out[k] = p
+	}
+	return out
+}
+
+// collectEdge 沿凸包从 start（不含）朝 dir 方向收集散点，
+// 到 end（不含）为止，至多 maxN 个（都是同一条边缘上的点）。
+func collectEdge(hull []image.Point, start, end, dir, maxN int) []image.Point {
+	pts := make([]image.Point, 0, maxN)
+	j := (start + dir + len(hull)) % len(hull)
+	for len(pts) < maxN && j != end {
+		pts = append(pts, hull[j])
+		j = (j + dir + len(hull)) % len(hull)
+	}
+	return pts
+}
+
+// lineFit 是最小二乘拟合的直线：基准点 + 单位方向。
+type lineFit struct{ px, py, dx, dy float64 }
+
+// fitEdge 散点集的直线拟合（协方差矩阵主方向）。
+func fitEdge(pts []image.Point) lineFit {
+	n := float64(len(pts))
+	var mx, my float64
+	for _, p := range pts {
+		mx += float64(p.X)
+		my += float64(p.Y)
+	}
+	mx, my = mx/n, my/n
+	var sxx, syy, sxy float64
+	for _, p := range pts {
+		dx, dy := float64(p.X)-mx, float64(p.Y)-my
+		sxx += dx * dx
+		syy += dy * dy
+		sxy += dx * dy
+	}
+	theta := 0.5 * math.Atan2(2*sxy, sxx-syy)
+	return lineFit{mx, my, math.Cos(theta), math.Sin(theta)}
+}
+
+// intersectLines 求两条拟合直线的交点；近似平行时返回 false。
+func intersectLines(l1, l2 lineFit) (image.Point, bool) {
+	det := l1.dx*l2.dy - l1.dy*l2.dx
+	if math.Abs(det) < 1e-9 {
+		return image.Point{}, false
+	}
+	t := ((l2.px-l1.px)*l2.dy - (l2.py-l1.py)*l2.dx) / det
+	return image.Point{
+		X: int(l1.px + t*l1.dx + 0.5),
+		Y: int(l1.py + t*l1.dy + 0.5),
+	}, true
 }
 
 func quadArea(q [4]image.Point) float64 {
@@ -410,10 +550,11 @@ func isConvex(q [4]image.Point) bool {
 }
 
 // quadPlausible 校验四边形像一张“拍得还算正”的纸：
-// 占比 ≥15%，凸四边形，内角在 55°–125° 之间。
+// 占比 ≥15% 且 ≤92%（≈全画布的“四边形”其实是没 isolate 出纸），
+// 凸四边形，内角在 55°–125° 之间。
 func quadPlausible(q *[4]image.Point, w, h int) bool {
 	area := quadArea(*q)
-	if area < 0.15*float64(w*h) {
+	if area < 0.15*float64(w*h) || area > 0.92*float64(w*h) {
 		return false
 	}
 	if !isConvex(*q) {
