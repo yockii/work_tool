@@ -47,9 +47,16 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # 各平台二进制压成 zip 再发布：体积 -60%，且避免 UPX 未签名壳的杀软误报
+      - name: Pack
+        run: |
+          cd dist
+          for f in work_tool-*; do zip -9 "${f}.zip" "$f"; done
+          ls -l
+
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: dist/*.zip
           body: |
             ## work_tool ${{ github.ref_name }}
 
@@ -58,12 +65,12 @@ jobs:
             ### 内置工具
             - 图片转 PDF：拖入图片，调整顺序，合并导出为一个 PDF
 
-            ### 下载
+            ### 下载（zip，解压后使用）
             | 平台 | 文件 |
             |---|---|
-            | Windows x64 | `work_tool-*-windows-amd64.exe` |
-            | Linux x64 | `work_tool-*-linux-amd64` |
-            | macOS Apple Silicon | `work_tool-*-darwin-arm64` |
-            | macOS Intel | `work_tool-*-darwin-amd64` |
+            | Windows x64 | `work_tool-*-windows-amd64.zip` |
+            | Linux x64 | `work_tool-*-linux-amd64.zip` |
+            | macOS Apple Silicon | `work_tool-*-darwin-arm64.zip` |
+            | macOS Intel | `work_tool-*-darwin-amd64.zip` |
 
-            Windows 直接双击运行；macOS/Linux 需 `chmod +x` 后运行。
+            Windows 解压后直接双击运行；macOS/Linux 解压后 `chmod +x` 再运行。
