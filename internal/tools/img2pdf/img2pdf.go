@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,10 +62,22 @@ type item struct {
 	bad   bool       // 原图无法解码（不影响导出，导出走 pdfcpu）
 
 	// 拍照矫正
-	small  *image.RGBA    // ≤800px 的降采样原图（预览与检测用）
-	fw, fh int            // 原图分辨率
-	quad   [4]image.Point // 纸张四角（原图坐标）
-	rectOK bool           // 检测成功
+	small    *image.RGBA     // ≤800px 的降采样原图（预览与检测用）
+	fw, fh   int             // 原图分辨率
+	quad     [4]image.Point  // 自动检测的纸张四角（原图坐标）
+	rectOK   bool            // 自动检测成功
+	userQuad *[4]image.Point // 用户手动锚定的四角；设置后优先于自动检测
+}
+
+// effectiveQuad 返回参与矫正的四角：用户锚定优先，其次自动检测。
+func (it *item) effectiveQuad() ([4]image.Point, bool) {
+	if it.userQuad != nil {
+		return *it.userQuad, true
+	}
+	if it.rectOK {
+		return it.quad, true
+	}
+	return [4]image.Point{}, false
 }
 
 // page 是图片转 PDF 工具的界面状态。
@@ -76,13 +89,13 @@ type page struct {
 	exporting bool
 	status    string
 
-	previews  map[int]*previewWindow // 已打开的大图预览窗口（按条目 id 去重）
-	rectifyOn bool                   // 拍照矫正（透视拉正 + 裁背景）
-	enhanceOn bool                   // 扫描增强（背景压白）
+	previews  map[int]*imageEditor // 已打开的大图预览/四角编辑窗口（按条目 id 去重）
+	rectifyOn bool                 // 拍照矫正（透视拉正 + 裁背景）
+	enhanceOn bool                 // 扫描增强（背景压白）
 }
 
 func newPage() *page {
-	return &page{rectifyOn: true, enhanceOn: true, previews: map[int]*previewWindow{}}
+	return &page{rectifyOn: true, enhanceOn: true, previews: map[int]*imageEditor{}}
 }
 
 // SetWindow 在工具窗口创建后注入窗口引用。
@@ -191,7 +204,7 @@ func (p *page) list(c *ui.Context) {
 					if it.thumb != nil {
 						thumb := ui.Image(c, it.thumb).AspectRatio(1).Fit(ui.Cover).Radius(6)
 						if thumb.Clicked() {
-							p.later(func() { p.openPreview(it) })
+							p.later(func() { p.openEditor(it) })
 						}
 					} else {
 						ui.Column(c.Key("ph")).AspectRatio(1).Radius(6).
@@ -307,7 +320,7 @@ func (p *page) rebuildThumb(it *item) {
 	}
 	var img *image.RGBA
 	switch {
-	case p.rectifyOn && it.rectOK:
+	case p.rectifyOn && it.hasQuad():
 		img = docscan.Rectify(it.small, p.smallQuad(it), 0, 0)
 		if p.enhanceOn {
 			img = docscan.Enhance(img)
@@ -320,9 +333,16 @@ func (p *page) rebuildThumb(it *item) {
 	it.thumb = ui.NewBitmap(downscale(img, 320))
 }
 
+// hasQuad 该条目是否有可用的四角（用户锚定或自动检测）。
+func (it *item) hasQuad() bool {
+	_, ok := it.effectiveQuad()
+	return ok
+}
+
 // smallQuad 把原图坐标的四角换算到降采样图坐标。
 func (p *page) smallQuad(it *item) [4]image.Point {
-	sq := it.quad
+	quad, _ := it.effectiveQuad()
+	sq := quad
 	sx := float64(it.small.Bounds().Dx()) / float64(it.fw)
 	sy := float64(it.small.Bounds().Dy()) / float64(it.fh)
 	for i := range sq {
@@ -381,6 +401,11 @@ func (p *page) remove(i int) {
 	if i < 0 || i >= len(p.items) {
 		return
 	}
+	it := p.items[i]
+	if pw, ok := p.previews[it.id]; ok { // 关掉该图的大图窗口
+		pw.win.Close()
+		delete(p.previews, it.id)
+	}
 	p.items = slices.Delete(p.items, i, i+1)
 }
 
@@ -414,7 +439,7 @@ func (p *page) export() {
 					p.win.Update(func() {
 						p.status = fmt.Sprintf("正在处理第 %d/%d 张…", i+1, len(paths))
 					})
-					if !it.rectOK {
+					if _, ok := it.effectiveQuad(); !ok {
 						continue
 					}
 					if f, err := p.exportImage(it, tmp); err == nil {
@@ -438,14 +463,15 @@ func (p *page) export() {
 	}()
 }
 
-// exportImage 把原图按四角透视矫正（可选增强）写入临时 PNG。
+// exportImage 把原图按有效四角透视矫正（可选增强）写入临时 PNG。
 func (p *page) exportImage(it *item, dir string) (string, error) {
 	src, err := decodeImageFile(it.path)
 	if err != nil {
 		return "", err
 	}
-	outW, outH := docscan.OutputSize(it.quad)
-	img := docscan.Rectify(src, it.quad, outW, outH)
+	quad, _ := it.effectiveQuad()
+	outW, outH := docscan.OutputSize(quad)
+	img := docscan.Rectify(src, quad, outW, outH)
 	if p.enhanceOn {
 		img = docscan.Enhance(img)
 	}
@@ -458,16 +484,44 @@ func (p *page) exportImage(it *item, dir string) (string, error) {
 	return f, os.WriteFile(f, b.Bytes(), 0o644)
 }
 
-// previewWindow 是单张图片的大图预览窗口（与导出同一管线：矫正 + 增强后的大图）。
-type previewWindow struct {
+// imageEditor 是单张图片的大图查看 + 四角锚定窗口。
+// 两种模式：结果视图（与导出一致的矫正增强大图）、调整视图（原图 +
+// 四个可拖拽的角点手柄，用户手动锚定纸张四角）。
+type imageEditor struct {
 	win     *mygo.Window
+	page    *page
+	itemID  int
 	title   string
-	bmp     *ui.Bitmap
-	loading bool
+	path    string
+	mode    int // 0=结果视图 1=调整四角
+	version int // 矫正参数版本号，防止旧异步结果覆盖新结果
+
+	result     *ui.Bitmap // 结果视图的大图
+	generating bool       // 结果大图生成中
+	srcBmp     *ui.Bitmap // 调整视图的原图展示位图
+	srcReady   bool
+	corners    [4]image.Point // 调整视图中的锚定四角（原图坐标）
+	dirty      bool           // 手柄被拖动过（提示可应用）
 }
 
-// view 构建预览窗口：自绘标题栏（文件名 + 关闭）+ contain 缩放的大图。
-func (pw *previewWindow) view(c *ui.Context) {
+// 调整视图的固定舞台尺寸（坐标换算以此为准，窗口缩放不影响）。
+const (
+	stageW, stageH = 780.0, 820.0
+	handleSize     = 26.0
+)
+
+// itemByID 按 id 查找条目；已删除时返回 nil。
+func (p *page) itemByID(id int) *item {
+	for _, it := range p.items {
+		if it.id == id {
+			return it
+		}
+	}
+	return nil
+}
+
+// view 构建预览/编辑窗口。
+func (pw *imageEditor) view(c *ui.Context) {
 	t := c.Theme()
 	ui.Column(c).Fill().Children(func() {
 		ui.Row(c).Height(40).Padding(0, 6, 0, 12).Gap(6).Children(func() {
@@ -483,44 +537,164 @@ func (pw *previewWindow) view(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Height(1).Background(t.Border)
-		ui.Box(c).Grow(1).Fill().Padding(12).Children(func() {
-			if pw.loading || pw.bmp == nil {
-				ui.Text(c, "正在生成大图…").TextColor(t.TextMuted)
+		// 工具栏
+		ui.Row(c).Height(48).Padding(0, 12).Gap(10).Children(func() {
+			if pw.mode == 0 {
+				if ui.Button(c.Key("adjust"), "调整四角").Clicked() {
+					pw.enterAdjust()
+				}
 			} else {
-				ui.Image(c, pw.bmp).Fit(ui.Contain).Fill()
+				if ui.PrimaryButton(c.Key("apply"), "应用矫正").Clicked() {
+					pw.applyCorners()
+				}
+				if ui.Button(c.Key("reset"), "重置为自动检测").Clicked() {
+					pw.resetAuto()
+				}
+				if ui.Button(c.Key("cancel"), "返回结果").Clicked() {
+					pw.mode = 0
+				}
+				ui.Text(c, "拖动圆点锚定纸张四角").FontSize(12).TextColor(t.TextMuted)
+			}
+		})
+		ui.Row(c).Height(1).Background(t.Border)
+		// 舞台：固定尺寸，坐标换算以此为准
+		ui.Box(c.Key("stage")).Width(stageW).Height(stageH).
+			Margin(0, ui.Auto).Background(t.Surface).Children(func() {
+			switch {
+			case pw.mode == 1:
+				pw.editStage(c)
+			case pw.generating || pw.result == nil:
+				ui.Column(c).Fill().Center().Children(func() {
+					ui.Text(c, "正在生成大图…").TextColor(t.TextMuted)
+				})
+			default:
+				ui.Image(c, pw.result).Fit(ui.Contain).Fill()
 			}
 		})
 	})
 }
 
-// openPreview 打开某张图片的大图预览窗口；已打开则聚焦。
-func (p *page) openPreview(it *item) {
-	if pw, ok := p.previews[it.id]; ok {
-		pw.win.Focus()
+// editStage 调整视图：原图（contain 缩放）+ 四个可拖拽角点手柄。
+func (pw *imageEditor) editStage(c *ui.Context) {
+	t := c.Theme()
+	it := pw.page.itemByID(pw.itemID)
+	if it == nil || it.small == nil {
+		ui.Text(c, "图片已不在列表中").TextColor(t.TextMuted)
 		return
 	}
-	pw := &previewWindow{title: it.name, loading: true}
-	pw.win = mygo.NewWindow(mygo.WindowOptions{
-		Title:     it.name,
-		Width:     960,
-		Height:    720,
-		MinWidth:  520,
-		MinHeight: 380,
-		StateKey:  fmt.Sprintf("preview-%d", it.id),
-		Frameless: true,
-		Content:   ui.View(pw.view),
-	})
-	p.previews[it.id] = pw
-	pw.win.OnClosed(func() { delete(p.previews, it.id) })
+	// 原图在舞台内的 contain 缩放参数
+	scale := math.Min(stageW/float64(it.fw), stageH/float64(it.fh))
+	offX := (stageW - float64(it.fw)*scale) / 2
+	offY := (stageH - float64(it.fh)*scale) / 2
 
-	// 后台生成大图：与导出同一管线（矫正 + 增强），上限 2400 防超大
+	ui.Image(c, pw.srcBmp).Fit(ui.Contain).Fill()
+
+	// 四个角点手柄（Attach 绝对定位到舞台坐标）
+	labels := []string{"1", "2", "3", "4"}
+	for i := 0; i < 4; i++ {
+		i := i
+		hx := offX + float64(pw.corners[i].X)*scale
+		hy := offY + float64(pw.corners[i].Y)*scale
+		h := ui.Column(c.Key(fmt.Sprintf("handle-%d", i))).
+			Width(handleSize).Height(handleSize).Radius(13).
+			Background(ui.Hex("#F59E0B")).Center().Children(func() {
+			ui.Text(c, labels[i]).FontSize(12).Bold().TextColor(ui.Hex("#FFFFFF"))
+		})
+		h.Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).
+			Left(float32(hx - handleSize/2)).Top(float32(hy - handleSize/2))
+		if dx, dy, held := h.Dragged(); held {
+			cx := pw.corners[i].X + int(float64(dx)/scale+0.5)
+			cy := pw.corners[i].Y + int(float64(dy)/scale+0.5)
+			cx = min(max(cx, 0), it.fw)
+			cy = min(max(cy, 0), it.fh)
+			pw.corners[i] = image.Point{X: cx, Y: cy}
+			pw.dirty = true
+		}
+	}
+}
+
+// enterAdjust 进入调整模式：准备原图展示位图与初始四角。
+func (pw *imageEditor) enterAdjust() {
+	it := pw.page.itemByID(pw.itemID)
+	if it == nil || it.small == nil {
+		return
+	}
+	pw.mode = 1
+	// 初始四角：用户已锚定的沿用；否则自动检测的；再否则默认内缩矩形
+	if it.userQuad != nil {
+		pw.corners = *it.userQuad
+	} else if it.rectOK {
+		pw.corners = it.quad
+	} else {
+		mx, my := it.fw/10, it.fh/10
+		pw.corners = [4]image.Point{
+			{X: mx, Y: my}, {X: it.fw - mx, Y: my},
+			{X: it.fw - mx, Y: it.fh - my}, {X: mx, Y: it.fh - my},
+		}
+	}
+	if !pw.srcReady {
+		pw.srcBmp = ui.NewBitmap(downscale(it.small, 1600))
+		pw.srcReady = true
+	}
+}
+
+// applyCorners 应用用户锚定的四角：重新矫正、更新预览与导出数据。
+func (pw *imageEditor) applyCorners() {
+	p, it := pw.page, pw.page.itemByID(pw.itemID)
+	if it == nil {
+		return
+	}
+	quad := pw.corners
+	it.userQuad = &quad
+	it.rectOK = true
+	pw.mode = 0
+	pw.generateResult()
+	go func() {
+		p.rebuildThumb(it)
+		p.win.Invalidate()
+	}()
+}
+
+// resetAuto 放弃用户锚定，回到自动检测的四角（无检测则用默认矩形）。
+func (pw *imageEditor) resetAuto() {
+	it := pw.page.itemByID(pw.itemID)
+	if it == nil {
+		return
+	}
+	it.userQuad = nil
+	pw.corners = it.quad
+	if !it.rectOK {
+		mx, my := it.fw/10, it.fh/10
+		pw.corners = [4]image.Point{
+			{X: mx, Y: my}, {X: it.fw - mx, Y: my},
+			{X: it.fw - mx, Y: it.fh - my}, {X: mx, Y: it.fh - my},
+		}
+	}
+	pw.generateResult()
+	p := pw.page
+	go func() {
+		p.rebuildThumb(it)
+		p.win.Invalidate()
+	}()
+}
+
+// generateResult 按当前开关与四角后台生成结果大图（与导出同一管线）。
+func (pw *imageEditor) generateResult() {
+	p, it := pw.page, pw.page.itemByID(pw.itemID)
+	if it == nil {
+		return
+	}
+	quad, ok := it.effectiveQuad()
 	rectOn, enhOn := p.rectifyOn, p.enhanceOn
-	quad, rectOK := it.quad, it.rectOK
 	path := it.path
+	pw.version++
+	v := pw.version
+	pw.generating = true
+	pw.result = nil
 	go func() {
 		var bmp *ui.Bitmap
 		if img, err := decodeImageFile(path); err == nil {
-			if rectOn && rectOK {
+			if rectOn && ok {
 				w, h := docscan.OutputSize(quad)
 				if m := max(w, h); m > 2400 {
 					s := 2400 / float64(m)
@@ -533,10 +707,35 @@ func (p *page) openPreview(it *item) {
 			}
 			bmp = ui.NewBitmap(downscale(img, 1600))
 		}
-		pw.bmp = bmp
-		pw.loading = false
+		if v != pw.version { // 期间参数又变了，丢弃过期结果
+			return
+		}
+		pw.result = bmp
+		pw.generating = false
 		pw.win.Invalidate()
 	}()
+}
+
+// openEditor 打开某张图片的查看/四角编辑窗口；已打开则聚焦。
+func (p *page) openEditor(it *item) {
+	if pw, ok := p.previews[it.id]; ok {
+		pw.win.Focus()
+		return
+	}
+	pw := &imageEditor{page: p, itemID: it.id, title: it.name, path: it.path}
+	pw.win = mygo.NewWindow(mygo.WindowOptions{
+		Title:     it.name,
+		Width:     824,
+		Height:    952,
+		MinWidth:  560,
+		MinHeight: 620,
+		StateKey:  fmt.Sprintf("preview-%d", it.id),
+		Frameless: true,
+		Content:   ui.View(pw.view),
+	})
+	p.previews[it.id] = pw
+	pw.win.OnClosed(func() { delete(p.previews, it.id) })
+	pw.generateResult()
 }
 
 func (p *page) exportLabel() string {

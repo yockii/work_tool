@@ -13,8 +13,9 @@ import (
 // Detect 在照片中寻找最大的亮色纸张区域，返回按 左上、右上、右下、左下
 // 排列的四角（原图坐标）。找不到合理的四边形时 ok 为 false。
 //
-// 两级策略：先“低饱和 + 亮”（纸 vs 彩色桌面/木纹），失败再退“仅亮度”
-// （纸 vs 深色背景）。
+// 策略链：1) 中性掩膜（亮+低饱和+色度中性，纸 vs 彩色/暖色桌面）；
+// 2) Hough 边缘直线（白纸遇上亮桌面等颜色失效的场景，靠结构特征）；
+// 3) 仅亮度掩膜（纸 vs 深色背景）。
 func Detect(src image.Image) (quad [4]image.Point, ok bool) {
 	w, h := src.Bounds().Dx(), src.Bounds().Dy()
 	if w < 16 || h < 16 {
@@ -32,38 +33,52 @@ func Detect(src image.Image) (quad [4]image.Point, ok bool) {
 	}
 	small := resize(src, dw, dh)
 
-	// 亮度/饱和度各自模糊（逐像素噪声会摊平直方图，模糊后 Otsu 才稳）
+	// 亮度/饱和度/色度各自模糊（逐像素噪声会摊平直方图，模糊后 Otsu 才稳）
 	lum := blurU8(luminance(small), dw, dh, 3)
 	sat := blurU8(saturation(small), dw, dh, 3)
+	cb := blurU8(cbChannel(small), dw, dh, 3)
+
+	// 1) 中性掩膜：亮 + 低饱和 + 色度中性 = 纸张本体
+	//    （暖色木纹桌面被 Cb 条件排除，白色笔记本页等另行连通域竞争）
+	if lumStdDev(lum) >= 15 {
+		if q, found := tryQuad(neutralMask(lum, sat, cb, dw, dh), dw, dh, scale); found {
+			return q, true
+		}
+	}
+
+	// 2) Hough 边缘直线：颜色分不开时靠“纸张边界是长直线”的结构特征
+	if q, found := detectQuadByHough(small); found {
+		for i := range q { // 检测在小图上，换算回原图坐标
+			q[i].X = int(float64(q[i].X)/scale + 0.5)
+			q[i].Y = int(float64(q[i].Y)/scale + 0.5)
+		}
+		return orderCorners(q), true
+	}
+
+	// 3) 仅亮度：纸 vs 深色背景
 	if lumStdDev(lum) < 15 {
 		return quad, false // 亮度几乎均匀（无纸/糊图），没有可分的目标
 	}
-
-	// 1) 低饱和 + 亮：纸是中性白，桌面/木纹亮但偏色
-	if q, found := tryQuad(satFilterMask(lum, sat, dw, dh), dw, dh, scale); found {
-		return q, true
-	}
-	// 2) 仅亮度：纸 vs 深色背景（黑白场景饱和度无效时的回退）
 	if q, found := tryQuad(brightMask(lum, dw, dh), dw, dh, scale); found {
 		return q, true
 	}
 	return quad, false
 }
 
-// satFilterMask 低饱和且亮的像素（纸张）。
-func satFilterMask(lum, sat []uint8, dw, dh int) []bool {
-	thV := uint8(otsu(lum))
-	thS := uint8(otsu(sat))
+// neutralMask 亮 + 低饱和 + 色度中性的像素（纸张本体）。
+// 阈值没 isolate 出纸张（占比过高/过低）时返回 nil。
+func neutralMask(lum, sat, cb []uint8, dw, dh int) []bool {
+	thV, thS, thCb := uint8(otsu(lum)), uint8(otsu(sat)), uint8(otsu(cb))
 	mask := make([]bool, dw*dh)
 	on := 0
 	for i := range mask {
-		if lum[i] >= thV && sat[i] <= thS {
+		if lum[i] >= thV && sat[i] <= thS && cb[i] >= thCb {
 			mask[i] = true
 			on++
 		}
 	}
 	if on > dw*dh*85/100 || on < dw*dh*5/100 {
-		return nil // 阈值没 isolate 出纸张
+		return nil
 	}
 	return mask
 }
@@ -170,6 +185,19 @@ func saturation(img *image.RGBA) []uint8 {
 			continue
 		}
 		out[i] = uint8(uint32(mx-mn) * 255 / uint32(mx))
+	}
+	return out
+}
+
+// cbChannel 计算 YCbCr 的 Cb 通道（蓝-黄色度）：中性白 ≈128，
+// 暖色（木纹/灯光）偏黄 <128，冷色偏蓝 >128。纸张与暖色桌面由此区分。
+func cbChannel(img *image.RGBA) []uint8 {
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	out := make([]uint8, w*h)
+	for i := range out {
+		p := img.Pix[i*4:]
+		cb := -0.168736*float64(p[0]) - 0.331264*float64(p[1]) + 0.5*float64(p[2]) + 128
+		out[i] = uint8(min(255, max(0, cb)))
 	}
 	return out
 }
