@@ -426,6 +426,19 @@ func (p *page) export() {
 	if out == "" { // 用户取消了保存对话框
 		return
 	}
+	// 保存对话框不会自动补扩展名：统一补上 .pdf
+	if strings.ToLower(filepath.Ext(out)) != ".pdf" {
+		out += ".pdf"
+	}
+	// pdfcpu ImportImagesFile 对已存在的输出文件是“追加页面”语义；
+	// 覆盖导出前先移除旧文件（被占用时明确报错）
+	if _, err := os.Stat(out); err == nil {
+		if err := os.Remove(out); err != nil {
+			p.status = "无法覆盖 " + out + "（文件可能正被打开）：" + err.Error()
+			p.win.Invalidate()
+			return
+		}
+	}
 	paths := make([]string, len(p.items))
 	for i, it := range p.items {
 		paths[i] = it.path
