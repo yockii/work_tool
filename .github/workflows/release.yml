@@ -40,5 +40,18 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Bundle skills
+        run: |
+          mkdir -p skills
+          for d in internal/tools/*/; do
+            id=$(basename "$d")
+            if [ -f "$d/skill.md" ]; then mkdir -p "skills/$id"; cp "$d/skill.md" "skills/$id/SKILL.md"; fi
+          done
+          zip -qr skills.zip skills
+
       - name: Publish draft release
-        run: gh release edit "${{ github.ref_name }}" --repo yockii/work_tool --draft=false --latest=true
+        run: |
+          gh release upload "${{ github.ref_name }}" skills.zip --repo yockii/work_tool --clobber
+          gh release edit "${{ github.ref_name }}" --repo yockii/work_tool --draft=false --latest=true

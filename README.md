@@ -14,18 +14,63 @@ GitHub Actions 用 `mygo build` 签名构建并发布）：
   `work-tool-*-windows-amd64.tar.gz` 便携版
 - Linux / macOS：对应平台的 `.tar.gz`（macOS 为 `.app` 包 / DMG）
 
+## 一个工具，三种入口
+
+每个工具自动拥有三种入口，共用同一份 core 管线：
+
+| 入口 | 面向 | 说明 |
+|---|---|---|
+| GUI | 人 | 主窗口启动器 → 独立工具窗口 |
+| **MCP** | AI Agent | `work-tool-mcp.exe`（控制台子系统，stdio），Agent 宿主以子进程拉起，自动发现 tools |
+| **CLI** | 人 / 脚本 / Agent | 子命令直调，可脚本化批量处理 |
+
+### MCP 接入
+
+Claude Code 一条命令：
+
+```bash
+claude mcp add work-tool -- "<安装目录>/work-tool-mcp.exe"
+```
+
+其它 MCP 宿主的通用配置：
+
+```json
+{ "mcpServers": { "work-tool": { "command": "<安装目录>/work-tool-mcp.exe" } } }
+```
+
+### Agent Skills
+
+应用**每次启动**会把全部工具的 SKILL.md 物化到安装目录的 `skills/` 下：
+
+```
+<安装目录>/skills/
+├── README.md            ← 自动维护：版本、工具清单、更新说明
+└── img2pdf/SKILL.md
+```
+
+对 Agent 说「我装了个工具在 xxx，帮我接入」时，Agent 扫描该目录即可
+发现 SKILL.md 并自行完成接入（agent 会自己决定装到它的哪个技能目录）。
+应用自带自更新，更新后本目录内容会自动刷新。
+
+### CLI
+
+```bash
+work_tool.exe convert 图片1.jpg 图片2.png -o 输出.pdf
+# 顺序即页序；--no-rectify 关拍照矫正；--no-enhance 关增强；--append 追加到已有 PDF
+# GUI 子系统下交互输出不可见，重定向（> 日志.txt）或以退出码/产物判断即可
+```
+
 ## 开发
 
 ```bash
-go run .
+go run .        # 图形界面
+go test ./...   # 全部测试
 ```
-
-开发构建没有更新信息，应用内「检查更新」入口自动隐藏。
 
 ## 构建
 
 ```bash
-go tool mygo build -platform windows/amd64   # 产物在 out/windows-amd64/
+go tool mygo build -platform windows/amd64   # 产物在 dist/windows-amd64/
 ```
 
 `mygo build` 自动嵌入图标、版本信息与 DPI 清单（配置见 mygo.json），
@@ -51,18 +96,21 @@ Windows 上使用 GUI 子系统（双击不弹黑控制台），并按 mygo.json
 go run ./cmd/genicon
 ```
 
-## 已有工具
+## 新增工具（三件套规范）
 
-- **图片转 PDF**：拖入（或选择）图片，调整顺序，合并导出为一个 PDF。
-  每张图片独占一页，页面尺寸随图片；支持 jpg / png / webp / tiff / avif。
-
-## 新增工具
+每个工具自动拥有 GUI / MCP / Skill / CLI 四个出口，共用同一份 core 管线：
 
 1. 在 `internal/tools/<tool-id>/` 下新建包；
-2. 实现 `registry.Page`：`View(c *ui.Context)` 构建界面（状态自行持有）、
-   `SetWindow(w)` 接收窗口引用（后台任务刷新界面用）；
-3. 在包 `init` 中调用 `registry.Register(registry.Tool{Meta: ..., NewPage: ...})`；
-4. 在 `main.go` 的 import 中以 `_` 引入该包。
+2. **core**：纯逻辑（禁止 import ui/mygo），供其余入口共用；
+3. **GUI**：实现 `registry.Page`（`View` + `SetWindow`），状态自行持有；
+4. **skill.md**：SKILL.md 文档（frontmatter + 接入方式 + 工作流），
+   `//go:embed` 后放进 `registry.Tool.SkillMD`；
+5. **MCP**：`RegisterMCP(s *mcp.Server)` 注册 tools（调 core），
+   并在 main.go 的 `runMCP` 里调用；
+6. **CLI**（可选）：实现 `registry.CLICommand` 并放进 `Tool.CLI`；
+7. 在包 `init` 中 `registry.Register(...)`，并在 main.go 的 import 里
+   以 `_` 引入该包。
 
-入口卡片会自动出现在主界面，点击即弹出该工具的独立窗口；
-同一工具重复点击只聚焦已打开的窗口。
+入口卡片、安装目录的 skills 物化、子命令分发都会自动带上它。
+注意：构建期中途修改共享状态会读到脏数据，状态变更一律经
+`page.later` 入队到下一帧（img2pdf 的 `later` 注释里有详细说明）。

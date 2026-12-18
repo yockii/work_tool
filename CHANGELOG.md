@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.2
+
+### 新增
+- **MCP 服务端**：`work-tool-mcp.exe`（控制台子系统，stdio），把工具能力开放给 AI Agent；
+  现有 tools：img2pdf_inspect（检查图片与检测四角）、img2pdf_convert（转换导出，
+  支持 rectify/enhance/on_exists/corners 参数）
+- **Agent Skills**：启动时自动把全部工具的 SKILL.md 物化到安装目录 `skills/` 下
+  （含自动维护的 README.md），Agent 扫描安装目录即可发现并接入
+- **CLI 子命令**：`work_tool.exe convert 图片... -o 输出.pdf`（与 GUI/MCP 同一
+  管线，支持 --no-rectify/--no-enhance/--append），可脚本化批量转换
+- 架构规范化：每工具 core（纯逻辑）/gui（界面）/mcp/skill 四件套，
+  core 禁止依赖 UI，GUI 与 MCP/CLI 共用同一份管线
+
+### 修复
+- 更新通道支持 gh-proxy 镜像兜底（直连 GitHub 失败时自动切换，internal/ghfetch）
+
 ## 0.1.1
 
 ### 新增

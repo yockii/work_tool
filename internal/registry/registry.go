@@ -1,17 +1,22 @@
-// Package registry 维护工具集合：每个小工具在这里注册元信息和页面构造。
-// 新增工具时构造 Tool 并调用 Register，主界面会自动出现它的入口卡片。
+// Package registry 维护工具集合：每个小工具在这里注册元信息、
+// 界面构造、SKILL 文档与 CLI 子命令。
+// 新增工具时构造 Tool 并调用 Register：
+// 主界面入口卡片、安装目录的 skills/ 物化、exe 子命令分发都会自动带上它。
 package registry
 
 import (
+	"os"
+	"path/filepath"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
 // Meta 是工具在主界面入口卡片上展示的信息。
 type Meta struct {
-	ID   string // 唯一标识，同时用作界面元素的 Key
-	Name string // 名称
-	Desc string // 一句话说明
+	ID   string  // 唯一标识，同时用作界面元素 Key、skills 子目录名
+	Name string  // 名称
+	Desc string  // 一句话说明
 	Icon *ui.SVG // 入口图标（SVG，随文本颜色渲染，避免字形缺失）
 }
 
@@ -23,11 +28,22 @@ type Page interface {
 	SetWindow(w *mygo.Window)
 }
 
+// CLICommand 是工具暴露给 exe 子命令分发的命令（与 GUI/MCP 同一管线）。
+type CLICommand struct {
+	Name  string // 子命令名，如 "convert"
+	Usage string // 一行用法说明
+	Run   func(args []string) error
+}
+
 // Tool 是一个可注册的小工具。
 type Tool struct {
 	Meta
 	// NewPage 在用户点击入口卡片时创建页面状态。
 	NewPage func() Page
+	// SkillMD 是该工具的 SKILL.md 内容（工具包 go:embed 自己的 skill.md）。
+	SkillMD string
+	// CLI 是该工具的子命令（main 分发；空则无 CLI 入口）。
+	CLI []CLICommand
 }
 
 var registered []Tool
@@ -40,4 +56,38 @@ func Register(t Tool) {
 // All 返回全部已注册工具。
 func All() []Tool {
 	return registered
+}
+
+// SyncSkills 把全部工具的 SKILL.md 物化到 dir/<工具ID>/SKILL.md，
+// 并生成汇总的 README.md。内容与磁盘一致时跳过（幂等）。
+// 应用每次启动调用它：自更新后新版本的 SKILL 内容会自动刷新到磁盘，
+// agent 扫描该目录即可发现最新能力。appName/version 用于汇总头。
+func SyncSkills(dir, appName, version string) error {
+	readme := "# " + appName + " — Agent Skills\n\n" +
+		"本目录由应用在启动时自动同步（当前版本 " + version + "）。\n" +
+		"应用自带自更新：更新后重启应用，本目录内容会随之刷新，\n" +
+		"新增的 MCP tools 与 CLI 子命令也会随之出现。\n" +
+		"建议每次任务开始时重新读取本目录，不要长期缓存副本。\n\n" +
+		"## 工具清单\n"
+	for _, t := range registered {
+		if t.SkillMD == "" {
+			continue
+		}
+		sub := filepath.Join(dir, t.ID)
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			return err
+		}
+		path := filepath.Join(sub, "SKILL.md")
+		if cur, err := os.ReadFile(path); err != nil || string(cur) != t.SkillMD {
+			if err := os.WriteFile(path, []byte(t.SkillMD), 0o644); err != nil {
+				return err
+			}
+		}
+		readme += "- [" + t.Name + "](" + t.ID + "/SKILL.md)：" + t.Desc + "\n"
+	}
+	rp := filepath.Join(dir, "README.md")
+	if cur, err := os.ReadFile(rp); err != nil || string(cur) != readme {
+		return os.WriteFile(rp, []byte(readme), 0o644)
+	}
+	return nil
 }
