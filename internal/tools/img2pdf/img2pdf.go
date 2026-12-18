@@ -430,21 +430,46 @@ func (p *page) export() {
 	if strings.ToLower(filepath.Ext(out)) != ".pdf" {
 		out += ".pdf"
 	}
-	// pdfcpu ImportImagesFile 对已存在的输出文件是“追加页面”语义；
-	// 覆盖导出前先移除旧文件（被占用时明确报错）
+
+	// 目标已存在：让用户选择「追加页面」还是「覆盖保存」。
+	// pdfcpu ImportImagesFile 对已存在的输出文件本身就是追加语义。
+	appendMode := false
 	if _, err := os.Stat(out); err == nil {
-		if err := os.Remove(out); err != nil {
-			p.status = "无法覆盖 " + out + "（文件可能正被打开）：" + err.Error()
+		res, derr := mygo.Dialog.Message(mygo.MessageOptions{
+			Title:   "目标文件已存在",
+			Message: filepath.Base(out) + " 已存在。",
+			Detail:  "「追加页面」把本次图片接到该 PDF 末尾；「覆盖保存」替换整个文件。",
+			Buttons: []string{"追加页面", "覆盖保存", "取消"},
+		})
+		if derr != nil {
+			p.status = derr.Error()
 			p.win.Invalidate()
 			return
 		}
+		switch res.Button {
+		case 0:
+			appendMode = true
+		case 1:
+			if err := os.Remove(out); err != nil {
+				p.status = "无法覆盖 " + out + "（文件可能正被打开）：" + err.Error()
+				p.win.Invalidate()
+				return
+			}
+		default:
+			return
+		}
 	}
+
 	paths := make([]string, len(p.items))
 	for i, it := range p.items {
 		paths[i] = it.path
 	}
 	p.exporting = true
-	p.status = "正在导出…"
+	if appendMode {
+		p.status = "正在追加…"
+	} else {
+		p.status = "正在导出…"
+	}
 	go func() {
 		// 矫正开启时逐张生成矫正图（临时目录），失败的单张回退原图
 		if p.rectifyOn {
@@ -470,9 +495,14 @@ func (p *page) export() {
 		}
 		err := api.ImportImagesFile(context.Background(), paths, out, api.DefaultImportConfig(), nil)
 		p.exporting = false
-		if err != nil {
+		switch {
+		case err != nil && appendMode:
+			p.status = "追加失败：" + err.Error()
+		case err != nil:
 			p.status = "导出失败：" + err.Error()
-		} else {
+		case appendMode:
+			p.status = "已追加到 " + out
+		default:
 			p.status = "已导出：" + out
 		}
 		p.win.Invalidate()
