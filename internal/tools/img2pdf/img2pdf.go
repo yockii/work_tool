@@ -574,7 +574,8 @@ func (pw *imageEditor) view(c *ui.Context) {
 	})
 }
 
-// editStage 调整视图：原图（contain 缩放）+ 四个可拖拽角点手柄。
+// editStage 调整视图：原图（contain 缩放）+ 四边形轮廓连线 + 四个可拖拽的
+// 空心圆角点手柄。
 func (pw *imageEditor) editStage(c *ui.Context) {
 	t := c.Theme()
 	it := pw.page.itemByID(pw.itemID)
@@ -586,22 +587,30 @@ func (pw *imageEditor) editStage(c *ui.Context) {
 	scale := math.Min(stageW/float64(it.fw), stageH/float64(it.fh))
 	offX := (stageW - float64(it.fw)*scale) / 2
 	offY := (stageH - float64(it.fh)*scale) / 2
+	disp := func(p image.Point) (float32, float32) {
+		return float32(offX + float64(p.X)*scale), float32(offY + float64(p.Y)*scale)
+	}
 
 	ui.Image(c, pw.srcBmp).Fit(ui.Contain).Fill()
 
-	// 四个角点手柄（Attach 绝对定位到舞台坐标）
-	labels := []string{"1", "2", "3", "4"}
+	// 四边形轮廓连线层：Painter 坐标是窗口相对的，r 是本元素在窗口中的位置
+	ui.Box(c.Key("quad-lines")).Fill().Draw(func(p *ui.Painter, r ui.Rect) {
+		for e := 0; e < 4; e++ {
+			ax, ay := disp(pw.corners[e])
+			bx, by := disp(pw.corners[(e+1)%4])
+			p.Line(r.X+ax, r.Y+ay, r.X+bx, r.Y+by, 2, t.Accent)
+		}
+	})
+
+	// 四个角点手柄：小号空心圆（Attach 绝对定位到舞台坐标）
 	for i := 0; i < 4; i++ {
 		i := i
-		hx := offX + float64(pw.corners[i].X)*scale
-		hy := offY + float64(pw.corners[i].Y)*scale
+		hx, hy := disp(pw.corners[i])
 		h := ui.Column(c.Key(fmt.Sprintf("handle-%d", i))).
-			Width(handleSize).Height(handleSize).Radius(13).
-			Background(ui.Hex("#F59E0B")).Center().Children(func() {
-			ui.Text(c, labels[i]).FontSize(12).Bold().TextColor(ui.Hex("#FFFFFF"))
-		})
+			Width(handleSize).Height(handleSize).Radius(handleSize / 2).
+			Background(ui.RGBA(245, 158, 11, 0.25)).Border(2, t.Accent)
 		h.Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).
-			Left(float32(hx - handleSize/2)).Top(float32(hy - handleSize/2))
+			Left(hx - handleSize/2).Top(hy - handleSize/2)
 		if dx, dy, held := h.Dragged(); held {
 			cx := pw.corners[i].X + int(float64(dx)/scale+0.5)
 			cy := pw.corners[i].Y + int(float64(dy)/scale+0.5)
