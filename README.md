@@ -4,6 +4,14 @@
 的办公小工具集合。主窗口是启动器，点击工具卡片弹出独立工具窗口；
 工具窗口带自绘标题栏（工具名 + 置顶 / 最小化 / 关闭，空白处可拖动窗口）。
 
+## 下载
+
+到 [Releases](../../releases) 页下载对应平台的制品（Windows / Linux / macOS，
+推送 `v*` 标签时由 GitHub Actions 自动构建发布）：
+
+- Windows x64：`work_tool-v*-windows-amd64.exe`，直接双击运行
+- Linux / macOS：`chmod +x` 后运行
+
 ## 开发
 
 ```bash
