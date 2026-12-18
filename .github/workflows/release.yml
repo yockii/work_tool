@@ -51,7 +51,7 @@ jobs:
       - name: Pack
         run: |
           cd dist
-          for f in work_tool-*; do zip -9 "${f}.zip" "$f"; done
+          for f in work_tool-*; do zip -9 "${f%.exe}.zip" "$f"; done
           ls -l
 
       - uses: softprops/action-gh-release@v2
