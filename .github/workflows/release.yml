@@ -24,12 +24,24 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
+      # 先构建各平台的 MCP 服务端（控制台子系统，纯 Go 可交叉编译），
+      # 放进 GUI 的嵌入资源，mygo build 打包时会带进安装器与归档
+      - name: Build MCP server exe
+        shell: bash
+        run: |
+          os="${PLATFORM%%/*}"
+          arch="${PLATFORM##*/}"
+          go build -trimpath -ldflags "-s -w" \
+            -o internal/app/assets/work-tool-mcp.exe ./cmd/work-tool-mcp
+          echo "MCP exe: $os/$arch"
 
       - name: Build and upload
         run: go tool mygo build -platform ${{ matrix.platform }} -version "${{ github.ref_name }}" -upload

@@ -35,7 +35,8 @@ func main() {
 	// 更新通道走“直连优先、镜像兜底”的传输层（详见 internal/ghfetch）
 	mygo.Updater.SetHTTPClient(&http.Client{Transport: &ghfetch.Transport{}})
 
-	syncSkills() // 物化 skills/<工具>/SKILL.md 到 exe 旁（内容无变化则跳过）
+	syncSkills()                 // 物化 skills/<工具>/SKILL.md 到 exe 旁（内容无变化则跳过）
+	app.MaterializeMCP(exeDir()) // 物化内置的 work-tool-mcp.exe（同目录）
 
 	if len(os.Args) > 1 { // CLI 子命令（GUI 子系统下输出需重定向才可见，退出码与产物始终有效）
 		if err := runToolCLI(os.Args[1:]); err != nil {
@@ -110,4 +111,13 @@ func syncSkills() {
 	if err := registry.SyncSkills(dir, buildinfo.Name, buildinfo.Version); err != nil {
 		log.Println("skills 同步失败:", err)
 	}
+}
+
+// exeDir 返回可执行文件所在目录（安装目录）。
+func exeDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Dir(exe)
 }

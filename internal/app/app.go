@@ -4,13 +4,35 @@ package app
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/yockii/work_tool/internal/registry"
 )
+
+//go:embed assets/work-tool-mcp.exe
+var mcpServerExe []byte
+
+// MaterializeMCP 把内置的 MCP 服务端 exe 写到 dir（应用安装目录）：
+// 文件缺失或内容变化时写入（幂等）。嵌入的是 CI 打包时放置的
+// 对应平台 MCP exe；本地开发构建嵌的是占位说明（非 PE 文件），跳过不写。
+func MaterializeMCP(dir string) {
+	if len(mcpServerExe) < 1<<20 {
+		return
+	}
+	path := filepath.Join(dir, "work-tool-mcp.exe")
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(mcpServerExe) {
+		return
+	}
+	if err := os.WriteFile(path, mcpServerExe, 0o755); err != nil {
+		return
+	}
+}
 
 // 标题栏图标（SVG 随文本颜色渲染）。
 var (
