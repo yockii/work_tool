@@ -5,6 +5,9 @@ import (
 	"image/color"
 	"math"
 
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
+
 	"golang.org/x/image/draw"
 
 	"github.com/egoist/mygo/ui"
@@ -111,4 +114,9 @@ func stampRing(buf *image.RGBA, cx, cy, r, sr float64, c color.RGBA) {
 		a := float64(i) / seg * 2 * math.Pi
 		stampDisc(buf, cx+r*math.Cos(a), cy+r*math.Sin(a), sr, c)
 	}
+}
+
+// copyTextToClipboard 把文本写入系统剪贴板。
+func copyTextToClipboard(text string) {
+	mygo.Clipboard.Write(transfer.TextData(text))
 }
