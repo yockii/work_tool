@@ -128,5 +128,4 @@ go run ./cmd/genicon
 ## 发布（维护者）
 
 更新 CHANGELOG.md（补 `## x.y.z` 小节）→ `git tag -a vx.y.z` →
-`git push origin vx.y.z` → CI 自动构建并发布。更新签名密钥的配置
-见仓库维护者内部文档，此处不展开。
+`git push origin vx.y.z` → CI 自动构建并发布。
