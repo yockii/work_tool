@@ -1,9 +1,18 @@
 # Changelog
 
+## 0.1.3
+
+### 新增
+- **任务栏托盘**：关闭主窗口默认最小化到托盘（可在设置关闭），托盘右键菜单
+  可快速打开主窗口/各工具/检查更新/设置/退出
+- **设置窗口**：自动更新检测间隔可配置（默认 72 小时，可选 24h/72h/7 天或关闭，
+  常驻不关的应用也会周期检查）；「立即检查更新」按钮；当前版本号展示
+- 更新检查状态持久化：重启应用尊重上次检查时间，不会频繁打扰
+
 ## 0.1.2
 
 ### 新增
-- **MCP 服务端**：`work-tool-mcp.exe`（控制台子系统，stdio），把工具能力开放给 AI Agent；
+- **MCP 服务端**：`work-tool-mcp.exe`（stdio），把工具能力开放给 AI Agent；
   现有 tools：img2pdf_inspect（检查图片与检测四角）、img2pdf_convert（转换导出，
   支持 rectify/enhance/on_exists/corners 参数）
 - **Agent Skills**：启动时自动把全部工具的 SKILL.md 物化到安装目录 `skills/` 下

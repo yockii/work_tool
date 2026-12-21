@@ -1,0 +1,72 @@
+// Package settings 持久化用户设置（用户配置目录下的 JSON）。
+// 文件不存在时返回默认值；用户在设置界面保存后才开始落盘。
+package settings
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// Config 是应用的用户设置。
+type Config struct {
+	// UpdateIntervalHours 是自动更新检测间隔（小时）。
+	// 默认 72；0 表示关闭自动检测。
+	UpdateIntervalHours int `json:"update_interval_hours"`
+	// CloseToTray 为 true 时，关闭主窗口是最小化到任务栏托盘。
+	CloseToTray bool `json:"close_to_tray"`
+	// LastUpdateCheck 是上次（自动或手动）检查更新的时间。
+	LastUpdateCheck time.Time `json:"last_update_check"`
+}
+
+// Defaults 返回默认设置。
+func Defaults() Config {
+	return Config{UpdateIntervalHours: 72, CloseToTray: true}
+}
+
+// Path 返回设置文件路径（用户配置目录/work_tool/settings.json）。
+func Path() (string, error) {
+	base, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "work_tool", "settings.json"), nil
+}
+
+// Load 读取设置：文件缺失或损坏时返回默认值。
+func Load() Config {
+	def := Defaults()
+	path, err := Path()
+	if err != nil {
+		return def
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return def
+	}
+	var c Config
+	if err := json.Unmarshal(data, &c); err != nil {
+		return def
+	}
+	if c.UpdateIntervalHours < 0 {
+		c.UpdateIntervalHours = def.UpdateIntervalHours
+	}
+	return c
+}
+
+// Save 保存设置到用户配置目录。
+func Save(c Config) error {
+	path, err := Path()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
+}

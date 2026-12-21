@@ -8,11 +8,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/yockii/work_tool/internal/buildinfo"
 	"github.com/yockii/work_tool/internal/registry"
+	"github.com/yockii/work_tool/internal/settings"
 )
 
 //go:embed assets/work-tool-mcp.exe
@@ -44,9 +47,13 @@ var (
 
 // App 是整个应用：主窗口启动器 + 已打开的工具窗口。
 type App struct {
-	launcher *mygo.Window
-	icon     []byte
-	tools    map[string]*toolWindow
+	launcher    *mygo.Window
+	icon        []byte
+	tools       map[string]*toolWindow
+	tray        *mygo.Tray
+	cfg         settings.Config
+	quitting    bool            // 用户从托盘明确退出；此时放行窗口关闭
+	settingsWin *settingsWindow // 设置窗口；nil 未打开
 
 	updating bool         // 正在检查或安装
 	update   *mygo.Update // 发现的新版本；nil 表示没有
@@ -61,8 +68,13 @@ type toolWindow struct {
 	pinned bool
 }
 
-// New 创建应用状态。
-func New() *App { return &App{tools: map[string]*toolWindow{}} }
+// New 创建应用状态（加载用户设置）。
+func New() *App {
+	return &App{
+		tools: map[string]*toolWindow{},
+		cfg:   settings.Load(),
+	}
+}
 
 // SetIcon 设置应用图标（PNG），创建窗口时设置任务栏图标。
 func (a *App) SetIcon(icon []byte) { a.icon = icon }
@@ -71,21 +83,132 @@ func (a *App) SetIcon(icon []byte) { a.icon = icon }
 func (a *App) SetLauncher(w *mygo.Window) {
 	a.launcher = w
 	_ = w.SetIcon(a.icon)
-	go a.autoCheck() // 启动时静默检查新版本，发现才提示
+
+	// 关闭主窗口：按设置决定缩到任务栏还是真的关闭
+	w.OnClose(func(e *mygo.CloseEvent) {
+		if a.cfg.CloseToTray && !a.quitting {
+			e.PreventDefault()
+			w.Hide()
+		}
+	})
+
+	a.createTray()
+	go a.updateLoop() // 启动即查（如到期），此后按间隔周期检查
 }
 
-// autoCheck 后台检查一次更新；只有发现新版本才打扰用户。
+// createTray 创建任务栏/通知区图标与菜单。
+func (a *App) createTray() {
+	tray, err := mygo.NewTray(mygo.TrayOptions{})
+	if err != nil {
+		return
+	}
+	a.tray = tray
+	_ = tray.SetIcon(a.icon, false)
+	tray.SetToolTip(buildinfo.Name)
+	_ = tray.OnClick(func() { a.showLauncher() })
+
+	items := []*mygo.MenuItem{
+		{ID: "open", Label: "打开主窗口", Click: func(*mygo.MenuItem, *mygo.Window) { a.showLauncher() }},
+		mygo.Separator(),
+	}
+	for _, t := range registry.All() {
+		tool := t
+		items = append(items, &mygo.MenuItem{
+			ID:    "tool-" + tool.ID,
+			Label: "打开 " + tool.Name,
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.Open(tool) },
+		})
+	}
+	items = append(items,
+		mygo.Separator(),
+		&mygo.MenuItem{ID: "check", Label: "检查更新", Click: func(*mygo.MenuItem, *mygo.Window) { a.checkNow() }},
+		&mygo.MenuItem{ID: "settings", Label: "设置", Click: func(*mygo.MenuItem, *mygo.Window) { a.openSettings() }},
+		mygo.Separator(),
+		&mygo.MenuItem{ID: "quit", Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
+	)
+	tray.SetMenu(mygo.NewMenu(items))
+}
+
+// showLauncher 显示并聚焦主窗口。
+func (a *App) showLauncher() {
+	if a.launcher == nil {
+		return
+	}
+	a.launcher.Show()
+	a.launcher.Focus()
+}
+
+// quit 用户明确退出：绕过“关闭缩托盘”，整个应用退出。
+func (a *App) quit() {
+	a.quitting = true
+	mygo.App.Quit()
+}
+
+// updateLoop 周期检查更新的调度：每小时醒一次，到期（间隔已配置且
+// 距上次检查超过间隔）才真正发起检查——常驻不关的应用也能收到更新。
+func (a *App) updateLoop() {
+	if a.shouldCheck() {
+		a.autoCheck()
+	}
+	tk := time.NewTicker(time.Hour)
+	defer tk.Stop()
+	for range tk.C {
+		if a.shouldCheck() {
+			a.autoCheck()
+		}
+	}
+}
+
+// shouldCheck 判断是否到了检查更新的时间（间隔 0 = 关闭自动检测）。
+func (a *App) shouldCheck() bool {
+	h := a.cfg.UpdateIntervalHours
+	if h <= 0 {
+		return false
+	}
+	return time.Since(a.cfg.LastUpdateCheck) >= time.Duration(h)*time.Hour
+}
+
+// autoCheck 后台静默检查一次更新；发现新版本才提示，失败静默。
 func (a *App) autoCheck() {
 	if !mygo.Updater.Enabled() {
 		return // 开发构建（go run）没有更新信息
 	}
 	up, err := mygo.Updater.Check(context.Background())
-	if err == nil && up != nil {
+	a.cfg.LastUpdateCheck = time.Now()
+	_ = settings.Save(a.cfg)
+	if err == nil && up != nil && a.launcher != nil {
 		a.launcher.Update(func() {
 			a.update = up
 			a.progress = "发现新版本 v" + up.Version
 		})
 	}
+}
+
+// checkNow 手动触发检查（托盘/设置界面入口）：结果反映在状态文字里。
+func (a *App) checkNow() {
+	if a.updating {
+		return
+	}
+	a.updating = true
+	a.progress = "正在检查更新…"
+	a.invalidate()
+	go func() {
+		up, err := mygo.Updater.Check(context.Background())
+		a.cfg.LastUpdateCheck = time.Now()
+		_ = settings.Save(a.cfg)
+		a.launcher.Update(func() {
+			a.updating = false
+			switch {
+			case err != nil:
+				a.progress = "检查失败：" + err.Error()
+			case up == nil:
+				a.progress = "已是最新版本"
+			default:
+				a.update = up
+				a.progress = "发现新版本 v" + up.Version
+			}
+		})
+	}()
 }
 
 // onUpdateClicked 处理更新入口点击：没有已知新版本就先检查，有就安装。
