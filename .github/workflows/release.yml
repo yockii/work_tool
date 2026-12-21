@@ -46,6 +46,24 @@ jobs:
       - name: Build and upload
         run: go tool mygo build -platform ${{ matrix.platform }} -version "${{ github.ref_name }}" -upload
 
+      # 独立的 MCP 服务端资产（供不装 GUI、只要 MCP 的场景直下），
+      # 并把它的校验值并入 SHA256SUMS
+      - name: Upload standalone MCP server
+        shell: bash
+        run: |
+          os="${PLATFORM%%/*}"
+          arch="${PLATFORM##*/}"
+          ext=""; [ "$os" = "windows" ] && ext=".exe"
+          f="work-tool-mcp-${{ github.ref_name }}-${os}-${arch}${ext}"
+          go build -trimpath -ldflags "-s -w" -o "$f" ./cmd/work-tool-mcp
+          gh release upload "${{ github.ref_name }}" "$f" --repo yockii/work_tool --clobber
+          sha="$(sha256sum "$f" | cut -d' ' -f1)"
+          gh release download "${{ github.ref_name }}" --repo yockii/work_tool \
+            --pattern "SHA256SUMS" --output SHA256SUMS 2>/dev/null || true
+          { grep -v "$f" SHA256SUMS 2>/dev/null || true; echo "$sha  $f"; } > SHA256SUMS.new
+          mv SHA256SUMS.new SHA256SUMS
+          gh release upload "${{ github.ref_name }}" SHA256SUMS --repo yockii/work_tool --clobber
+
   publish:
     needs: build
     runs-on: ubuntu-latest
