@@ -108,14 +108,14 @@ func (a *App) createTray() {
 	_ = tray.OnClick(func() { a.showLauncher() })
 
 	items := []*mygo.MenuItem{
-		{ID: "open", Label: "打开主窗口", Click: func(*mygo.MenuItem, *mygo.Window) { a.showLauncher() }},
+		{ID: "open", Label: "主窗口", Click: func(*mygo.MenuItem, *mygo.Window) { a.showLauncher() }},
 		mygo.Separator(),
 	}
 	for _, t := range registry.All() {
 		tool := t
 		items = append(items, &mygo.MenuItem{
 			ID:    "tool-" + tool.ID,
-			Label: "打开 " + tool.Name,
+			Label: tool.Name,
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.Open(tool) },
 		})
 	}
