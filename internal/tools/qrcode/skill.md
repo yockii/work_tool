@@ -32,8 +32,12 @@ claude mcp add work-tool -- <工具目录>/work-tool-mcp.exe
 
 | Tool | 用途 |
 |---|---|
-| `qrcode_generate` | 文本生成二维码 PNG 文件（text/size/level/output） |
+| `qrcode_generate` | 文本生成二维码 PNG 文件（text/size/level/output，可加 fg/bg 颜色、dots 圆点、gradient 渐变、logo 中心图） |
 | `qrcode_read` | 从图片文件读取二维码内容（含发票字段解析） |
+
+样式参数说明：`fg`/`bg` 为 `#RRGGBB`；`dots: true` 数据区变圆点；
+`gradient: true` 前景对角渐变；`logo` 传图片路径时自动用 H 级容错。
+美化样式仍保证可扫；带 Logo 时建议不要遮盖过大面积。
 
 ## 典型工作流
 

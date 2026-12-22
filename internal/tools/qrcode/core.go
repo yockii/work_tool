@@ -7,18 +7,43 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	_ "image/gif"
+	_ "image/jpeg"
 	"image/png"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/makiuchi-d/gozxing"
+
 	"github.com/makiuchi-d/gozxing/qrcode"
+	"github.com/makiuchi-d/gozxing/qrcode/decoder"
+	"github.com/makiuchi-d/gozxing/qrcode/encoder"
+	"golang.org/x/image/draw"
 )
 
-// Generate 生成二维码 PNG 字节。level: 0=L 1=M 2=Q 3=H（容错率，默认 M）；
-// quietZone 为四周留白模块数（默认 4）。
+// QRStyle 是二维码的外观样式。
+type QRStyle struct {
+	FG         color.RGBA  // 前景色（模块颜色）
+	BG         color.RGBA  // 背景色（A=0 时保存的 PNG 为透明底）
+	Gradient   bool        // 前景对角渐变（FG → 自动加深的同色系）
+	Dots       bool        // 圆点模块（false=方块）
+	RoundLogos bool        // 定位角画成圆环风格
+	Logo       image.Image // 中心 Logo 图（nil 不贴）；建议配合 level=H
+}
+
+// Generate 生成经典黑白样式的二维码 PNG 字节。
+// level: 0=L 1=M 2=Q 3=H（容错率，默认 M）；quietZone 为四周留白模块数（默认 4）。
 func Generate(text string, size, level, quietZone int) ([]byte, error) {
+	return GenerateStyled(text, size, level, quietZone, QRStyle{
+		FG: color.RGBA{R: 0, G: 0, B: 0, A: 255},
+		BG: color.RGBA{R: 255, G: 255, B: 255, A: 255},
+	})
+}
+
+// GenerateStyled 按样式生成二维码 PNG 字节。
+func GenerateStyled(text string, size, level, quietZone int, st QRStyle) ([]byte, error) {
 	if text == "" {
 		return nil, fmt.Errorf("内容不能为空")
 	}
@@ -31,42 +56,307 @@ func Generate(text string, size, level, quietZone int) ([]byte, error) {
 	if quietZone < 1 {
 		quietZone = 4
 	}
-	bm, err := qrcode.NewQRCodeWriter().Encode(
-		text, gozxing.BarcodeFormat_QR_CODE, size, size,
-		map[gozxing.EncodeHintType]any{})
+	// 零值样式归一化：全透明前景/背景无法解码，回退经典黑白
+	if st.FG.A == 0 {
+		st.FG.A = 255
+		st.FG.R, st.FG.G, st.FG.B = 0, 0, 0
+	}
+	if st.BG.A == 0 {
+		st.BG.A = 255
+		st.BG.R, st.BG.G, st.BG.B = 255, 255, 255
+	}
+	// 纯模块矩阵：Encoder_encode 直接给出 n×n 布尔矩阵（无缩放、无留白）。
+	// 不能用 QRCodeWriter.Encode——它按 width 整体缩放矩阵，模块边界会全乱。
+	ecl := []decoder.ErrorCorrectionLevel{
+		decoder.ErrorCorrectionLevel_L,
+		decoder.ErrorCorrectionLevel_M,
+		decoder.ErrorCorrectionLevel_Q,
+		decoder.ErrorCorrectionLevel_H,
+	}[level]
+	code, err := encoder.Encoder_encode(text, ecl, nil)
 	if err != nil {
 		return nil, err
 	}
-	// BitMatrix → PNG（黑模块着色，白底）
-	img := image.NewRGBA(image.Rect(0, 0, bm.GetWidth(), bm.GetHeight()))
-	for y := 0; y < bm.GetHeight(); y++ {
-		for x := 0; x < bm.GetWidth(); x++ {
-			if bm.Get(x, y) {
-				img.Set(x, y, color.RGBA{0, 0, 0, 255})
-			} else {
-				img.Set(x, y, color.RGBA{255, 255, 255, 255})
-			}
-		}
-	}
-	// 四周留白
-	full := image.NewRGBA(image.Rect(0, 0,
-		img.Bounds().Dx()+2*quietZone, img.Bounds().Dy()+2*quietZone))
-	for y := 0; y < full.Bounds().Dy(); y++ {
-		for x := 0; x < full.Bounds().Dx(); x++ {
-			inside := x >= quietZone && x < quietZone+img.Bounds().Dx() &&
-				y >= quietZone && y < quietZone+img.Bounds().Dy()
-			if inside {
-				full.Set(x, y, img.At(x-quietZone, y-quietZone))
-			} else {
-				full.Set(x, y, color.RGBA{255, 255, 255, 255})
-			}
-		}
+	bm := code.GetMatrix()
+	full := renderQR(bm, st, renderScale(bm.GetWidth(), size, quietZone), quietZone)
+	// 输出精确到请求边长
+	if full.Bounds().Dx() != size {
+		dst := image.NewRGBA(image.Rect(0, 0, size, size))
+		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), full, full.Bounds(), draw.Over, nil)
+		full = dst
 	}
 	var b bytes.Buffer
 	if err := png.Encode(&b, full); err != nil {
 		return nil, err
 	}
 	return b.Bytes(), nil
+}
+
+// renderScale 依目标边长选每模块渲染像素：至少 8（圆点/渐变在低分辨率下
+// 不可扫），目标更大时取 ceil(size/(n+2*quietZone))，渲染后再缩放到精确尺寸。
+func renderScale(n, size, quietZone int) int {
+	s := (size + n + 2*quietZone - 1) / (n + 2*quietZone)
+	if s < 8 {
+		s = 8
+	}
+	return s
+}
+
+// alignCenters 返回版本 version 的对齐图案中心坐标表（QR 规范，v1 无）。
+func alignCenters(version int) []int {
+	switch version {
+	case 2:
+		return []int{6, 18}
+	case 3:
+		return []int{6, 22}
+	case 4:
+		return []int{6, 26}
+	case 5:
+		return []int{6, 30}
+	case 6:
+		return []int{6, 34}
+	case 7:
+		return []int{6, 22, 38}
+	case 8:
+		return []int{6, 24, 42}
+	case 9:
+		return []int{6, 26, 46}
+	case 10:
+		return []int{6, 28, 50}
+	case 11:
+		return []int{6, 30, 54}
+	case 12:
+		return []int{6, 32, 58}
+	case 13:
+		return []int{6, 34, 62}
+	case 14:
+		return []int{6, 26, 46, 66}
+	case 15:
+		return []int{6, 26, 48, 70}
+	case 16:
+		return []int{6, 26, 50, 74}
+	case 17:
+		return []int{6, 30, 54, 78}
+	case 18:
+		return []int{6, 30, 56, 82}
+	case 19:
+		return []int{6, 30, 58, 86}
+	case 20:
+		return []int{6, 34, 62, 90}
+	case 21:
+		return []int{6, 28, 50, 72, 94}
+	case 22:
+		return []int{6, 26, 50, 74, 98}
+	case 23:
+		return []int{6, 30, 54, 78, 102}
+	case 24:
+		return []int{6, 28, 54, 80, 106}
+	case 25:
+		return []int{6, 32, 58, 84, 110}
+	case 26:
+		return []int{6, 30, 58, 86, 114}
+	case 27:
+		return []int{6, 34, 62, 90, 118}
+	case 28:
+		return []int{6, 26, 50, 74, 98, 122}
+	case 29:
+		return []int{6, 30, 54, 78, 102, 126}
+	case 30:
+		return []int{6, 26, 52, 78, 104, 130}
+	case 31:
+		return []int{6, 30, 56, 82, 108, 134}
+	case 32:
+		return []int{6, 34, 60, 86, 112, 138}
+	case 33:
+		return []int{6, 30, 58, 86, 114, 142}
+	case 34:
+		return []int{6, 34, 62, 90, 118, 146}
+	case 35:
+		return []int{6, 30, 54, 78, 102, 126, 150}
+	case 36:
+		return []int{6, 24, 50, 76, 102, 128, 154}
+	case 37:
+		return []int{6, 28, 54, 80, 106, 132, 158}
+	case 38:
+		return []int{6, 32, 58, 84, 110, 136, 162}
+	case 39:
+		return []int{6, 26, 54, 82, 110, 138, 166}
+	case 40:
+		return []int{6, 30, 58, 86, 114, 142, 170}
+	}
+	return nil
+}
+
+// renderQR 把 BitMatrix 光栅化为带样式的 RGBA。
+// 每模块渲染 scale 像素（含四周 quietZone×scale 留白）。
+// 圆点风格只作用于数据区；定位角/时序图案/对齐图案等功能图形保持方块
+// （圆点化的时序图案会破坏解码采样），数据区圆点半径 0.45 保证相邻相切。
+func renderQR(bm *encoder.ByteMatrix, st QRStyle, scale, quietZone int) *image.RGBA {
+	n := bm.GetWidth()
+	version := (n - 17) / 4
+	ms := float64(scale) // 每模块像素数
+	total := (n + 2*quietZone) * scale
+	img := image.NewRGBA(image.Rect(0, 0, total, total))
+	if st.BG.A != 0 {
+		for i := 0; i < len(bufPix(img)); i += 4 {
+			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = st.BG.R, st.BG.G, st.BG.B, 255
+		}
+	}
+
+	inFinder := func(x, y int) bool { return inFinder(x, y, n) }
+	inAlign := func(x, y int) bool {
+		for _, c1 := range alignCenters(version) {
+			for _, c2 := range alignCenters(version) {
+				if math.Abs(float64(x-c1)) <= 2 && math.Abs(float64(y-c2)) <= 2 &&
+					!(c1 == alignCenters(version)[0] && c2 == alignCenters(version)[0]) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	functional := func(x, y int) bool {
+		return inFinder(x, y) || x == 6 || y == 6 || inAlign(x, y)
+	}
+
+	// 模块 → 像素：模块 (x,y) 的左上角在 (x+qz)*ms
+	px := func(v int) float64 { return (float64(v) + float64(quietZone)) * ms }
+
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			if bm.Get(x, y) != 1 {
+				continue
+			}
+			c := moduleColor(st, x, y, n)
+			if st.Dots && !functional(x, y) {
+				fillDisc(img, px(x)+ms/2, px(y)+ms/2, ms*0.45, c)
+			} else {
+				fillRect(img, int(px(x)), int(px(y)), int(ms)+1, int(ms)+1, c)
+			}
+		}
+	}
+
+	// 定位角美化：三个 7×7 定位块画成圆环风格
+	if st.RoundLogos {
+		for _, fp := range [3][2]int{{0, 0}, {n - 7, 0}, {0, n - 7}} {
+			cx := px(fp[0]+3) + ms/2
+			cy := px(fp[1]+3) + ms/2
+			ring := st.FG
+			if st.Gradient {
+				ring = gradientAt(st, fp[0]+3, fp[1]+3, n)
+			}
+			fillDisc(img, cx, cy, ms*2.8, ring) // 外环区域
+			hole := st.BG                       // 挖孔
+			if hole.A == 0 {
+				hole = color.RGBA{255, 255, 255, 255}
+			}
+			fillDisc(img, cx, cy, ms*1.9, hole)
+			fillDisc(img, cx, cy, ms*1.1, ring) // 中心圆点
+		}
+	}
+
+	// 中心 Logo
+	if st.Logo != nil {
+		logoSide := int(float64(n) * 0.22 * ms)
+		pad := int(float64(n) * 0.03 * ms)
+		ox := (total - logoSide) / 2
+		oy := ox
+		// 白底衬垫
+		fillRect(img, ox-pad, oy-pad, logoSide+2*pad, logoSide+2*pad, color.RGBA{255, 255, 255, 255})
+		draw.ApproxBiLinear.Scale(img,
+			image.Rect(ox, oy, ox+logoSide, oy+logoSide),
+			st.Logo, st.Logo.Bounds(), draw.Over, nil)
+	}
+	return img
+}
+
+// inFinder 判断坐标是否位于三个定位块 7×7 区域内。
+func inFinder(x, y, n int) bool {
+	return (x < 7 && y < 7) || (x >= n-7 && y < 7) || (x < 7 && y >= n-7)
+}
+
+// moduleColor 第 (x,y) 模块的颜色（支持对角渐变）。
+func moduleColor(st QRStyle, x, y, n int) color.RGBA {
+	if !st.Gradient {
+		return st.FG
+	}
+	t := (float64(x) + float64(y)) / float64(2*n)
+	return lerpColor(st.FG, darker(st.FG, 0.55), t)
+}
+
+// darker 同色系加深。
+func darker(c color.RGBA, f float64) color.RGBA {
+	return color.RGBA{
+		R: uint8(float64(c.R) * f),
+		G: uint8(float64(c.G) * f),
+		B: uint8(float64(c.B) * f),
+		A: c.A,
+	}
+}
+
+func lerpColor(a, b color.RGBA, t float64) color.RGBA {
+	return color.RGBA{
+		R: uint8(float64(a.R) + (float64(b.R)-float64(a.R))*t),
+		G: uint8(float64(a.G) + (float64(b.G)-float64(a.G))*t),
+		B: uint8(float64(a.B) + (float64(b.B)-float64(a.B))*t),
+		A: 255,
+	}
+}
+
+// bufPix 取 RGBA 的 Pix（辅助，避免到处写 .Pix）。
+func bufPix(img *image.RGBA) []uint8 { return img.Pix }
+
+// loadImageFile 读取图片文件（中心 Logo 用）。
+func loadImageFile(path string) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	img, _, err := image.Decode(f)
+	return img, err
+}
+
+// parseHex 解析 #RRGGBB 十六进制颜色。
+func parseHex(s string) (color.RGBA, bool) {
+	s = strings.TrimPrefix(s, "#")
+	if len(s) != 6 {
+		return color.RGBA{}, false
+	}
+	v, err := strconv.ParseUint(s, 16, 32)
+	if err != nil {
+		return color.RGBA{}, false
+	}
+	return color.RGBA{R: uint8(v >> 16), G: uint8(v >> 8), B: uint8(v), A: 255}, true
+}
+
+// fillDisc 画实心圆。
+func fillDisc(img *image.RGBA, cx, cy, r float64, c color.RGBA) {
+	for y := int(cy - r); y <= int(cy+r); y++ {
+		for x := int(cx - r); x <= int(cx+r); x++ {
+			if x < 0 || y < 0 || x >= img.Bounds().Dx() || y >= img.Bounds().Dy() {
+				continue
+			}
+			dx, dy := float64(x)-cx, float64(y)-cy
+			if dx*dx+dy*dy <= r*r {
+				i := y*img.Stride + x*4
+				img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
+			}
+		}
+	}
+}
+
+// fillRect 画实心矩形。
+func fillRect(img *image.RGBA, x, y, w, h int, c color.RGBA) {
+	for yy := y; yy < y+h; yy++ {
+		for xx := x; xx < x+w; xx++ {
+			if xx < 0 || yy < 0 || xx >= img.Bounds().Dx() || yy >= img.Bounds().Dy() {
+				continue
+			}
+			i := yy*img.Stride + xx*4
+			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = c.R, c.G, c.B, c.A
+		}
+	}
 }
 
 // Read 从图片文件解码二维码内容（QR 码）。
@@ -153,4 +443,9 @@ func ParseInvoiceQR(content string) InvoiceQR {
 		}
 	}
 	return q
+}
+
+// gradientAt 渐变模式下定位环取对应位置的颜色。
+func gradientAt(st QRStyle, x, y, n int) color.RGBA {
+	return moduleColor(st, x, y, n)
 }

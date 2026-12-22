@@ -15,9 +15,10 @@ import (
 func RegisterMCP(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{
 		Name: "qrcode_generate",
-		Description: "生成二维码 PNG 文件：text 为内容（文本/网址/连接串），" +
-			"size 为输出边长像素（64–4096，默认 512），level 为容错 L/M/Q/H（默认 M）。" +
-			"返回生成的 PNG 文件路径。",
+		Description: "生成二维码 PNG 文件：text 为内容（文本/网址/连接串）。" +
+			"可定制样式：size 边长像素（64–4096，默认 512），level 容错 L/M/Q/H（默认 M），" +
+			"fg/bg 颜色（#RRGGBB），dots 圆点模块，gradient 前景渐变，logo 中心图片路径" +
+			"（自动提升 H 级容错）。返回生成的 PNG 文件路径。",
 	}, genHandler)
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -29,14 +30,46 @@ func RegisterMCP(s *mcp.Server) {
 
 // genHandler 的入参。
 type genInput struct {
-	Text   string `json:"text" jsonschema:"二维码内容（文本/网址/连接串）"`
-	Size   int    `json:"size,omitempty" jsonschema:"输出边长像素（64–4096，默认 512）"`
-	Level  string `json:"level,omitempty" jsonschema:"容错等级 L/M/Q/H（默认 M）"`
-	Output string `json:"output,omitempty" jsonschema:"输出 PNG 文件路径（缺省写到临时目录）"`
+	Text     string `json:"text" jsonschema:"二维码内容（文本/网址/连接串）"`
+	Size     int    `json:"size,omitempty" jsonschema:"输出边长像素（64–4096，默认 512）"`
+	Level    string `json:"level,omitempty" jsonschema:"容错等级 L/M/Q/H（默认 M）"`
+	Fg       string `json:"fg,omitempty" jsonschema:"前景色 #RRGGBB（默认黑色）"`
+	Bg       string `json:"bg,omitempty" jsonschema:"背景色 #RRGGBB（默认白色）"`
+	Dots     bool   `json:"dots,omitempty" jsonschema:"圆点模块风格（默认方块）"`
+	Gradient bool   `json:"gradient,omitempty" jsonschema:"前景对角渐变"`
+	Logo     string `json:"logo,omitempty" jsonschema:"中心 Logo 图片路径（png/jpg，自动用 H 级容错）"`
+	Output   string `json:"output,omitempty" jsonschema:"输出 PNG 文件路径（缺省写到临时目录）"`
 }
 
 func genHandler(ctx context.Context, req *mcp.CallToolRequest, input genInput) (*mcp.CallToolResult, any, error) {
-	data, err := Generate(input.Text, parseSize(fmt.Sprint(input.Size)), levelNum(input.Level), 4)
+	st := QRStyle{Dots: input.Dots, Gradient: input.Gradient}
+	if input.Fg != "" {
+		c, ok := parseHex(input.Fg)
+		if !ok {
+			return nil, nil, fmt.Errorf("无效的前景色 %q（需 #RRGGBB）", input.Fg)
+		}
+		st.FG = c
+	}
+	if input.Bg != "" {
+		c, ok := parseHex(input.Bg)
+		if !ok {
+			return nil, nil, fmt.Errorf("无效的背景色 %q（需 #RRGGBB）", input.Bg)
+		}
+		st.BG = c
+	}
+	if input.Logo != "" {
+		img, err := loadImageFile(input.Logo)
+		if err != nil {
+			return nil, nil, fmt.Errorf("读取 Logo 失败: %w", err)
+		}
+		st.Logo = img
+		input.Level = "H" // Logo 遮盖需要最高容错
+	}
+	level := input.Level
+	if level == "" {
+		level = "M"
+	}
+	data, err := GenerateStyled(input.Text, parseSize(fmt.Sprint(input.Size)), levelNum(level), 4, st)
 	if err != nil {
 		return nil, nil, err
 	}

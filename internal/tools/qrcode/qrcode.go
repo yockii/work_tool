@@ -23,10 +23,11 @@ var skillMarkdown string
 func init() {
 	registry.Register(registry.Tool{
 		Meta: registry.Meta{
-			ID:   "qrcode",
-			Name: "二维码",
-			Desc: "文本生成二维码；从图片读取二维码内容（含发票码解析）",
-			Icon: iconQR,
+			ID:     "qrcode",
+			Name:   "二维码",
+			Desc:   "文本生成二维码；从图片读取二维码内容（含发票码解析）",
+			Accent: ui.Hex("#14B8A6"),
+			Icon:   iconQR,
 		},
 		NewPage: func() registry.Page { return newPage() },
 		SkillMD: skillMarkdown,
@@ -125,3 +126,6 @@ func levelNum(s string) int {
 	}
 	return 1
 }
+
+// 编译期保证页面实现文件注入接口（浮球拖放联动用）。
+var _ registry.FileReceiver = (*page)(nil)

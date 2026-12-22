@@ -1,6 +1,7 @@
 package qrcode
 
 import (
+	"image/color"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,5 +94,67 @@ func TestGenerateChinese(t *testing.T) {
 	}
 	if content != text {
 		t.Fatalf("中文往返不一致: %q", content)
+	}
+}
+
+// 圆点模块样式：生成→读取 往返（美化必须保持可扫）。
+func TestStyledDotsRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+	data, err := GenerateStyled("styled-dots-test", 512, 2, 4, QRStyle{
+		FG:   color.RGBA{R: 20, G: 60, B: 160, A: 255},
+		BG:   color.RGBA{R: 255, G: 255, B: 255, A: 255},
+		Dots: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "dots.png")
+	os.WriteFile(p, data, 0o644)
+	content, err := Read(p)
+	if err != nil {
+		t.Fatalf("圆点样式不可扫: %v", err)
+	}
+	if content != "styled-dots-test" {
+		t.Fatalf("内容不一致: %s", content)
+	}
+}
+
+// 渐变前景：生成→读取 往返。
+func TestStyledGradientRoundtrip(t *testing.T) {
+	data, err := GenerateStyled("styled-gradient-test", 512, 2, 4, QRStyle{
+		FG:       color.RGBA{R: 20, G: 60, B: 160, A: 255},
+		BG:       color.RGBA{R: 255, G: 255, B: 255, A: 255},
+		Gradient: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "grad.png")
+	os.WriteFile(p, data, 0o644)
+	content, err := Read(p)
+	if err != nil {
+		t.Fatalf("渐变样式不可扫: %v", err)
+	}
+	if content != "styled-gradient-test" {
+		t.Fatalf("内容不一致: %s", content)
+	}
+}
+
+// 零值样式归一化：全透明 FG/BG 应回退经典黑白且可扫。
+func TestStyledZeroValue(t *testing.T) {
+	data, err := GenerateStyled("zero-style", 512, 1, 4, QRStyle{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "z.png")
+	os.WriteFile(p, data, 0o644)
+	content, err := Read(p)
+	if err != nil {
+		t.Fatalf("零值样式不可扫: %v", err)
+	}
+	if content != "zero-style" {
+		t.Fatalf("内容不一致: %s", content)
 	}
 }
