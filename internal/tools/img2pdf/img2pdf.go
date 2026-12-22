@@ -10,6 +10,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -34,28 +35,31 @@ var skillMarkdown string
 func init() {
 	registry.Register(registry.Tool{
 		Meta: registry.Meta{
-			ID:   "img2pdf",
-			Name: "图片转 PDF",
-			Desc: "拖入图片，调整顺序，合并导出为一个 PDF 文件",
-			Icon: iconImage,
+			ID:     "img2pdf",
+			Name:   "图片转 PDF",
+			Desc:   "拖入图片，调整顺序，合并导出为一个 PDF 文件",
+			Accent: ui.Hex("#6366F1"),
+			Icon:   iconImage,
 		},
 		NewPage: func() registry.Page { return newPage() },
 		SkillMD: skillMarkdown,
 		CLI: []registry.CLICommand{{
 			Name:  "convert",
-			Usage: "convert 图片... -o 输出.pdf [--no-rectify] [--no-enhance] [--append]",
+			Usage: "convert 图片... -o 输出.pdf [--rectify] [--enhance] [--rotate 90|180|270] [--append]",
 			Run:   runConvertCLI,
 		}},
 	})
 }
 
 // runConvertCLI 是 `work_tool.exe convert` 子命令的实现（与 GUI 同一管线）。
+// 矫正/增强默认关闭（原图直出）——与 GUI 一致，处理只发生在显式要求时。
 // 手写参数解析：图片路径与开关可任意穿插（Go 的 flag 包遇到首个
 // 位置参数就会停止解析，而“图片在前、-o 在后”是更自然的用法）。
 func runConvertCLI(args []string) error {
 	var paths []string
 	out := ""
-	rectify, enhance, appendMode := true, true, false
+	rectify, enhance, appendMode := false, false, false
+	rotation := 0
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch a {
@@ -65,14 +69,24 @@ func runConvertCLI(args []string) error {
 			}
 			i++
 			out = args[i]
-		case "--no-rectify":
-			rectify = false
-		case "--no-enhance":
-			enhance = false
+		case "--rectify":
+			rectify = true
+		case "--enhance":
+			enhance = true
+		case "--rotate":
+			if i+1 >= len(args) {
+				return fmt.Errorf("%s 需要一个参数", a)
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n%90 != 0 || n < 0 || n > 270 {
+				return fmt.Errorf("--rotate 只支持 90/180/270，得到 %s", args[i])
+			}
+			rotation = n / 90
 		case "--append", "-a":
 			appendMode = true
 		case "-h", "--help":
-			fmt.Println("用法: work_tool.exe convert 图片... -o 输出.pdf [--no-rectify] [--no-enhance] [--append]")
+			fmt.Println("用法: work_tool.exe convert 图片... -o 输出.pdf [--rectify 矫正拍照件] [--enhance 背景压白] [--rotate 90|180|270] [--append 追加]")
 			return nil
 		default:
 			if strings.HasPrefix(a, "-") {
@@ -88,11 +102,14 @@ func runConvertCLI(args []string) error {
 		return fmt.Errorf("缺少 -o 输出路径")
 	}
 
-	reports, finalOut, err := Convert(context.Background(), paths, out, ConvertOptions{
-		Rectify: rectify,
-		Enhance: enhance,
-		Append:  appendMode,
-	})
+	opts := ConvertOptions{Append: appendMode}
+	if rectify || enhance || rotation != 0 {
+		opts.Images = map[int]ImageOptions{}
+		for i := range paths {
+			opts.Images[i] = ImageOptions{Rectify: rectify, Enhance: enhance, Rotation: rotation}
+		}
+	}
+	reports, finalOut, err := Convert(context.Background(), paths, out, opts)
 	for _, rep := range reports {
 		switch {
 		case rep.Err != "":
@@ -109,3 +126,6 @@ func runConvertCLI(args []string) error {
 	fmt.Println("已导出:", finalOut)
 	return nil
 }
+
+// 编译期保证页面实现文件注入接口（浮球拖放联动用）。
+var _ registry.FileReceiver = (*page)(nil)

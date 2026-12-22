@@ -26,10 +26,14 @@ type item struct {
 	thumb *ui.Bitmap // 异步生成的预览图；nil 表示尚未完成或解码失败
 	bad   bool       // 原图无法解码（不影响导出，导出走 pdfcpu）
 
-	// 拍照矫正
-	small    *image.RGBA     // ≤800px 的降采样原图（预览与检测用）
-	fw, fh   int             // 原图分辨率
-	quad     [4]image.Point  // 自动检测的纸张四角（原图坐标）
+	// 拍照矫正（按图设置：只作用于用户显式开启的图片，扫描件默认直出）
+	rectify  bool            // 本图启用矫正（透视拉正 + 裁背景）
+	enhance  bool            // 本图启用扫描增强（背景压白）
+	rot      int             // 顺时针旋转 90°×rot（0-3）
+	crop     *[4]float64     // 框选裁剪（最终图归一化矩形）；nil=不裁
+	small    *image.RGBA     // ≤800px 的降采样原图（预览与检测用；已按 rot 旋转）
+	fw, fh   int             // 原图分辨率（旋转后）
+	quad     [4]image.Point  // 自动检测的纸张四角（旋转后坐标）
 	rectOK   bool            // 自动检测成功
 	userQuad *[4]image.Point // 用户手动锚定的四角；设置后优先于自动检测
 }
@@ -60,17 +64,19 @@ type page struct {
 	exporting bool
 	status    string
 
-	previews  map[int]*imageEditor // 已打开的大图预览/四角编辑窗口（按条目 id 去重）
-	rectifyOn bool                 // 拍照矫正（透视拉正 + 裁背景）
-	enhanceOn bool                 // 扫描增强（背景压白）
+	previews map[int]*imageEditor // 已打开的大图预览/四角编辑窗口（按条目 id 去重）
 }
 
 func newPage() *page {
-	return &page{rectifyOn: true, enhanceOn: true, previews: map[int]*imageEditor{}}
+	return &page{previews: map[int]*imageEditor{}}
 }
 
 // SetWindow 在工具窗口创建后注入窗口引用。
 func (p *page) SetWindow(w *mygo.Window) { p.win = w }
+
+// OpenFiles 实现 registry.FileReceiver：外部（浮球拖放等）注入文件。
+// 须在 SetWindow 之后调用（后台准备任务要刷新窗口）。
+func (p *page) OpenFiles(paths []string) { p.addFiles(paths) }
 
 // later 把状态变更排到下一帧构建前执行。
 //
@@ -93,8 +99,7 @@ func (p *page) View(c *ui.Context) {
 	}
 	t := c.Theme()
 	ui.Column(c).Fill().Padding(20).Gap(14).Children(func() {
-		// 操作行：勾选框的变更在构建中就能感知，排到下一帧重新处理
-		prevRectify, prevEnhance := p.rectifyOn, p.enhanceOn
+		// 操作行
 		ui.Row(c).Gap(10).Children(func() {
 			if ui.PrimaryButton(c.Key("add"), "添加图片").Clicked() {
 				p.later(p.pick) // 对话框会阻塞主线程，排到帧外打开
@@ -106,12 +111,8 @@ func (p *page) View(c *ui.Context) {
 				})
 			}
 			ui.Textf(c, "共 %d 张", len(p.items)).TextColor(t.TextMuted)
-			ui.Checkbox(c.Key("rectify"), &p.rectifyOn, "拍照矫正")
-			ui.Checkbox(c.Key("enhance"), &p.enhanceOn, "扫描增强")
+			ui.Text(c, "矫正/增强在单张图片的编辑窗口里按需开启").FontSize(12).TextColor(t.TextMuted)
 		})
-		if p.rectifyOn != prevRectify || p.enhanceOn != prevEnhance {
-			p.later(func() { p.reprocessAll() })
-		}
 		p.dropZone(c)
 		if len(p.items) > 0 {
 			p.list(c)
@@ -187,6 +188,26 @@ func (p *page) list(c *ui.Context) {
 					// 序号（左上角）
 					ui.Badge(c, fmt.Sprint(idx+1)).
 						Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).Left(10).Top(10)
+					// 手动锚定徽标（左上角第二行）：有则导出套用手动四角，点击恢复自动检测
+					if it.userQuad != nil {
+						man := ui.Column(c.Key("man")).Height(20).Radius(6).
+							Background(ui.Hex("#F59E0B")).Padding(0, 6).Center().
+							Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).Left(10).Top(34)
+						man.Children(func() {
+							ui.Text(c, "手动·点击还原").FontSize(10).
+								TextColor(ui.Hex("#FFFFFF"))
+						})
+						if man.Clicked() {
+							p.later(func() {
+								it.userQuad = nil
+								p.status = "已恢复自动检测：" + it.name
+								go func() {
+									p.rebuildThumb(it)
+									p.win.Invalidate()
+								}()
+							})
+						}
+					}
 					// 删除（右上角，扁平小按钮）
 					del := ui.Column(c.Key("del")).Width(24).Height(24).Radius(6).Center()
 					if del.Hovered() {
@@ -261,26 +282,24 @@ func (p *page) prepare(it *item) {
 	it.fw, it.fh = b.Dx(), b.Dy()
 	it.small = downscale(src, 800)
 
-	if q, ok := detectQuadFull(src); ok {
-		it.quad = q
-		it.rectOK = true
-	}
+	// 不做自动检测：矫正只在用户于编辑器里显式点击「自动检测四角」后
+	// 才发生（扫描件等"非常正"的图默认直出，2026-12-21 用户决策）
 	p.rebuildThumb(it)
 }
 
-// rebuildThumb 按当前开关重建条目预览图（矫正 + 增强）。
+// rebuildThumb 按本图开关重建条目预览图（矫正 + 增强）。
 func (p *page) rebuildThumb(it *item) {
 	if it.small == nil {
 		return
 	}
 	var img *image.RGBA
 	switch {
-	case p.rectifyOn && it.hasQuad():
+	case it.rectify && it.hasQuad():
 		img = docscan.Rectify(it.small, p.smallQuad(it), 0, 0)
-		if p.enhanceOn {
+		if it.enhance {
 			img = docscan.Enhance(img)
 		}
-	case p.enhanceOn:
+	case it.enhance:
 		img = docscan.Enhance(it.small)
 	default:
 		img = it.small
@@ -299,20 +318,6 @@ func (p *page) smallQuad(it *item) [4]image.Point {
 		sq[i].Y = int(float64(sq[i].Y) * sy)
 	}
 	return sq
-}
-
-// reprocessAll 开关变化后按新开关重建全部条目预览。
-func (p *page) reprocessAll() {
-	for _, it := range p.items {
-		if it.small == nil {
-			continue // 尚未 prepare 完的条目由 prepare 按新开关出图
-		}
-		it := it
-		go func() {
-			p.rebuildThumb(it)
-			p.win.Invalidate()
-		}()
-	}
 }
 
 // move 把第 from 项移动到第 to 项的位置。
@@ -382,6 +387,18 @@ func (p *page) export() {
 	for i, it := range p.items {
 		paths[i] = it.path
 	}
+	// 按图选项：只对用户显式开启矫正/增强的图片做处理，其余原图直出
+	images := map[int]ImageOptions{}
+	for i, it := range p.items {
+		if !it.rectify && !it.enhance {
+			continue
+		}
+		o := ImageOptions{Rectify: it.rectify, Enhance: it.enhance}
+		if it.userQuad != nil {
+			o.Corners = it.userQuad
+		}
+		images[i] = o
+	}
 	p.exporting = true
 	if appendMode {
 		p.status = "正在追加…"
@@ -392,10 +409,8 @@ func (p *page) export() {
 	go func() {
 		var failHint string
 		reports, finalOut, err := Convert(context.Background(), paths, out, ConvertOptions{
-			Rectify: p.rectifyOn,
-			Enhance: p.enhanceOn,
-			Append:  appendMode,
-			Corners: p.userCornerMap(),
+			Images: images,
+			Append: appendMode,
 			Progress: func(done, total int) {
 				p.win.Update(func() {
 					if done >= total {
@@ -426,21 +441,6 @@ func (p *page) export() {
 	}()
 }
 
-// userCornerMap 把用户手动锚定的四角整理成 Convert 的 Corners 参数
-// （按下标；未锚定的条目不出现在 map 里，走自动检测）。
-func (p *page) userCornerMap() map[int][4]image.Point {
-	m := map[int][4]image.Point{}
-	for i, it := range p.items {
-		if it.userQuad != nil {
-			m[i] = *it.userQuad
-		}
-	}
-	if len(m) == 0 {
-		return nil
-	}
-	return m
-}
-
 func (p *page) exportLabel() string {
 	if p.exporting {
 		return "导出中…"
@@ -449,25 +449,40 @@ func (p *page) exportLabel() string {
 }
 
 // imageEditor 是单张图片的大图查看 + 四角锚定窗口。
-// 两种模式：结果视图（与导出一致的矫正增强大图）、调整视图（原图 +
-// 四个可拖拽的角点手柄，用户手动锚定纸张四角）。
+// 三种模式：结果视图（与导出一致的管线大图，可缩放平移）、
+// 调整视图（原图 + 四个可拖拽的角点手柄）、框选视图（拖矩形选区裁剪）。
 type imageEditor struct {
 	win     *mygo.Window
 	page    *page
 	itemID  int
 	title   string
 	path    string
-	mode    int     // 0=结果视图 1=调整四角
+	mode    int     // 0=结果视图 1=调整四角 2=框选裁剪
 	version int     // 矫正参数版本号，防止旧异步结果覆盖新结果
 	zoom    float32 // 调整视图缩放（1=适配舞台）
 	panX    float32 // 调整视图平移（舞台坐标）
 	panY    float32
 
-	result     *ui.Bitmap  // 结果视图的大图
+	resultImg  *image.RGBA // 结果大图像素（缩放合成用）
 	generating bool        // 结果大图生成中
-	srcRGBA    *image.RGBA // 调整视图的原图展示源（≤1600px）
-	srcReady   bool
-	corners    [4]image.Point // 调整视图中的锚定四角（原图坐标）
+	vzoom      float32     // 结果视图缩放（1=适配）
+	vpanX      float32     // 结果视图平移（舞台坐标）
+	vpanY      float32
+	viewBmp    *ui.Bitmap // 结果视图合成位图
+	viewBuf    *image.RGBA
+	lastVSig   viewSig
+	vpanning   bool
+	vLastX     float32
+	vLastY     float32
+
+	// 框选（mode 2）
+	cropDrag             bool
+	cropFromX, cropFromY float64
+	cropToX, cropToY     float64
+
+	srcRGBA  *image.RGBA // 调整视图的原图展示源（≤1600px，已按 rot 旋转）
+	srcReady bool
+	corners  [4]image.Point // 调整视图中的锚定四角（旋转后坐标）
 
 	editBmp *ui.Bitmap // 调整视图合成位图（原图+标注）
 	editBuf *image.RGBA
@@ -477,6 +492,62 @@ type imageEditor struct {
 	panning    bool // 正在拖图平移
 	lastX      float32
 	lastY      float32
+
+	detecting bool   // 自动检测进行中
+	note      string // 工具栏提示（检测失败等）
+}
+
+// detectLabel 自动检测按钮的文字。
+func (pw *imageEditor) detectLabel() string {
+	if pw.detecting {
+		return "检测中…"
+	}
+	return "自动检测四角"
+}
+
+// detectQuad 异步自动检测纸张四角：成功则启用矫正并刷新预览与缩略图
+// （重新检测会覆盖手动锚定——检测结果是新的基准）。
+func (pw *imageEditor) detectQuad() {
+	p, it := pw.page, pw.page.itemByID(pw.itemID)
+	if it == nil || pw.detecting {
+		return
+	}
+	pw.detecting = true
+	pw.note = ""
+	pw.win.Invalidate()
+	path, rot := it.path, it.rot
+	go func() {
+		var q [4]image.Point
+		ok := false
+		if src, err := decodeImageFile(path); err == nil {
+			if rot != 0 {
+				src = rotImage(src, rot) // 检测在旋转后的坐标空间进行，与四角/矫正一致
+			}
+			q, ok = detectQuadFull(src)
+		}
+		pw.win.Update(func() {
+			pw.detecting = false
+			cur := p.itemByID(pw.itemID)
+			if cur == nil {
+				return
+			}
+			if !ok {
+				pw.note = "未检测到纸张边缘，可手动调整四角"
+			} else {
+				cur.quad = q
+				cur.rectOK = true
+				cur.rectify = true
+				cur.userQuad = nil
+				pw.note = ""
+				pw.generateResult()
+				go func() {
+					p.rebuildThumb(cur)
+					p.win.Invalidate()
+				}()
+			}
+			pw.win.Invalidate()
+		})
+	}()
 }
 
 // 调整视图的固定舞台尺寸（坐标换算以此为准，窗口缩放不影响）。
@@ -520,6 +591,7 @@ func (p *page) openEditor(it *item) {
 // view 构建预览/编辑窗口。
 func (pw *imageEditor) view(c *ui.Context) {
 	t := c.Theme()
+	it := pw.page.itemByID(pw.itemID)
 	ui.Column(c).Fill().Children(func() {
 		ui.Row(c).Height(40).Padding(0, 6, 0, 12).Gap(6).Children(func() {
 			ui.Text(c, pw.title).FontSize(13).Bold().DragWindow()
@@ -534,40 +606,98 @@ func (pw *imageEditor) view(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Height(1).Background(t.Border)
-		// 工具栏
-		ui.Row(c).Height(48).Padding(0, 12).Gap(10).Children(func() {
-			if pw.mode == 0 {
-				if ui.Button(c.Key("adjust"), "调整四角").Clicked() {
-					pw.enterAdjust()
+		// 工具栏：矫正/增强按本图设置；自动检测只在用户点击后触发
+		if it != nil {
+			prevRect, prevEnh := it.rectify, it.enhance
+			ui.Row(c).Height(48).Padding(0, 12).Gap(8).Children(func() {
+				if pw.mode == 0 {
+					ui.Checkbox(c.Key("rectify"), &it.rectify, "拍照矫正")
+					ui.Checkbox(c.Key("enhance"), &it.enhance, "扫描增强")
+					if ui.Button(c.Key("detect"), pw.detectLabel()).Disabled(pw.detecting).Clicked() {
+						pw.detectQuad()
+					}
+					if ui.Button(c.Key("adjust"), "调整四角").Clicked() {
+						pw.enterAdjust()
+					}
+					if ui.Button(c.Key("rotl"), "左旋").Clicked() {
+						pw.rotate(-1)
+					}
+					if ui.Button(c.Key("rotr"), "右旋").Clicked() {
+						pw.rotate(1)
+					}
+					if ui.Button(c.Key("cropmode"), "框选裁剪").Clicked() {
+						pw.mode = 2
+						pw.viewFit()
+					}
+					if ui.Button(c.Key("fit"), "适配").Clicked() {
+						pw.viewFit()
+					}
+				} else if pw.mode == 2 {
+					if ui.PrimaryButton(c.Key("applycrop"), "应用裁剪").Clicked() {
+						pw.applyCrop()
+					}
+					if ui.Button(c.Key("clearcrop"), "清除裁剪").Clicked() {
+						pw.clearCrop()
+						pw.mode = 0
+					}
+					if ui.Button(c.Key("cancelcrop"), "返回").Clicked() {
+						pw.mode = 0
+					}
+					ui.Text(c, "在图上拖出矩形，松手后点「应用裁剪」——导出只保留框选区域").
+						FontSize(12).TextColor(t.TextMuted)
+				} else {
+					if ui.PrimaryButton(c.Key("apply"), "应用矫正").Clicked() {
+						pw.applyCorners()
+					}
+					if ui.Button(c.Key("reset"), "重置为自动检测").Clicked() {
+						pw.resetAuto()
+					}
+					if ui.Button(c.Key("cancel"), "返回结果").Clicked() {
+						pw.mode = 0
+					}
+					zin := ui.Button(c.Key("zin"), "").Width(32)
+					zin.Children(func() { ui.Icon(c, iconPlus) })
+					if zin.Clicked() {
+						pw.zoomAt(stageW/2, stageH/2, 1.3)
+					}
+					zout := ui.Button(c.Key("zout"), "").Width(32)
+					zout.Children(func() { ui.Icon(c, iconMinus) })
+					if zout.Clicked() {
+						pw.zoomAt(stageW/2, stageH/2, 1/1.3)
+					}
+					if ui.Button(c.Key("fit"), "适配").Clicked() {
+						pw.zoom, pw.panX, pw.panY = 1, 0, 0
+					}
+					ui.Text(c, "拖动圆点锚定纸张四角；滚轮缩放，拖图平移").
+						FontSize(12).TextColor(t.TextMuted)
 				}
-			} else {
-				if ui.PrimaryButton(c.Key("apply"), "应用矫正").Clicked() {
-					pw.applyCorners()
-				}
-				if ui.Button(c.Key("reset"), "重置为自动检测").Clicked() {
-					pw.resetAuto()
-				}
-				if ui.Button(c.Key("cancel"), "返回结果").Clicked() {
-					pw.mode = 0
-				}
-				zin := ui.Button(c.Key("zin"), "").Width(32)
-				zin.Children(func() { ui.Icon(c, iconPlus) })
-				if zin.Clicked() {
-					pw.zoomAt(stageW/2, stageH/2, 1.3)
-				}
-				zout := ui.Button(c.Key("zout"), "").Width(32)
-				zout.Children(func() { ui.Icon(c, iconMinus) })
-				if zout.Clicked() {
-					pw.zoomAt(stageW/2, stageH/2, 1/1.3)
-				}
-				if ui.Button(c.Key("fit"), "适配").Clicked() {
-					pw.zoom, pw.panX, pw.panY = 1, 0, 0
-				}
-				ui.Text(c, "拖动圆点锚定纸张四角；滚轮缩放，拖图平移").
-					FontSize(12).TextColor(t.TextMuted)
+			})
+			// 状态行：手动锚定与检测提示（不挤占工具栏）
+			if pw.mode == 0 && (it.userQuad != nil || pw.note != "") {
+				ui.Row(c).Height(24).Padding(0, 12).Gap(10).Children(func() {
+					if it.userQuad != nil {
+						ui.Text(c, "已手动锚定四角").FontSize(12).
+							TextColor(ui.Hex("#F59E0B")).Wrap()
+					}
+					if pw.note != "" {
+						ui.Text(c, pw.note).FontSize(12).TextColor(t.TextMuted).Wrap()
+					}
+				})
 			}
-		})
+			// 开关在构建中被勾选改变：帧外重算本图预览、缩略图与导出数据
+			if it.rectify != prevRect || it.enhance != prevEnh {
+				pw.generateResult()
+				go func() {
+					pw.page.rebuildThumb(it)
+					pw.win.Invalidate()
+				}()
+			}
+		}
 		ui.Row(c).Height(1).Background(t.Border)
+		// 结果视图/框选视图按需合成（调整视图用 editStage）
+		if pw.mode != 1 && pw.needView() {
+			pw.composeView()
+		}
 		// 舞台：固定尺寸，坐标换算以此为准
 		stage := ui.Box(c.Key("stage")).Width(stageW).Height(stageH).
 			Margin(0, ui.Auto).Background(t.Surface)
@@ -576,23 +706,88 @@ func (pw *imageEditor) view(c *ui.Context) {
 			switch {
 			case pw.mode == 1:
 				pw.editStage(c)
-			case pw.generating || pw.result == nil:
+			case pw.generating || pw.resultImg == nil:
 				ui.Column(c).Fill().Center().Children(func() {
 					ui.Text(c, "正在生成大图…").TextColor(t.TextMuted)
 				})
-			default:
-				ui.Image(c, pw.result).Fit(ui.Contain).Fill()
+			case pw.viewBmp != nil:
+				ui.Image(c, pw.viewBmp).Fill()
 			}
 		})
 	})
 }
 
-// stageInput 调整视图的指针与滚轮输入（事件的 X/Y 相对舞台盒子）：
-// 命中手柄拖角、拖图平移、滚轮缩放。
+// stageInput 舞台输入分发：调整视图（手柄/平移/滚轮）、结果视图（平移/滚轮）、
+// 框选视图（拖矩形/滚轮）。事件的 X/Y 相对舞台盒子。
 func (pw *imageEditor) stageInput(ev ui.InputEvent) bool {
-	if pw.mode != 1 {
-		return false
+	switch pw.mode {
+	case 1:
+		return pw.adjustInput(ev)
+	case 2:
+		return pw.cropInput(ev)
+	default:
+		return pw.viewInput(ev)
 	}
+}
+
+// viewInput 结果视图输入：滚轮缩放、按住拖动平移。
+func (pw *imageEditor) viewInput(ev ui.InputEvent) bool {
+	switch ev.Kind {
+	case ui.InputScroll:
+		pw.viewZoomAt(float64(ev.X), float64(ev.Y), math.Exp(float64(ev.DY)*0.004))
+		return true
+	case ui.InputPointerDown:
+		if ev.Button == 0 {
+			pw.vpanning = true
+			pw.vLastX, pw.vLastY = ev.X, ev.Y
+			return true
+		}
+	case ui.InputPointerMove:
+		if pw.vpanning {
+			pw.vpanX += ev.X - pw.vLastX
+			pw.vpanY += ev.Y - pw.vLastY
+			pw.vLastX, pw.vLastY = ev.X, ev.Y
+			return true
+		}
+	case ui.InputPointerUp:
+		if pw.vpanning {
+			pw.vpanning = false
+			return true
+		}
+	}
+	return false
+}
+
+// cropInput 框选视图输入：拖出选区矩形、滚轮缩放。
+func (pw *imageEditor) cropInput(ev ui.InputEvent) bool {
+	switch ev.Kind {
+	case ui.InputScroll:
+		pw.viewZoomAt(float64(ev.X), float64(ev.Y), math.Exp(float64(ev.DY)*0.004))
+		return true
+	case ui.InputPointerDown:
+		if ev.Button == 0 {
+			pw.cropDrag = true
+			pw.cropFromX, pw.cropFromY = float64(ev.X), float64(ev.Y)
+			pw.cropToX, pw.cropToY = pw.cropFromX, pw.cropFromY
+			return true
+		}
+	case ui.InputPointerMove:
+		if pw.cropDrag {
+			pw.cropToX, pw.cropToY = float64(ev.X), float64(ev.Y)
+			return true
+		}
+	case ui.InputPointerUp:
+		if pw.cropDrag && ev.Button == 0 {
+			pw.cropDrag = false
+			pw.cropToX, pw.cropToY = float64(ev.X), float64(ev.Y)
+			return true
+		}
+	}
+	return false
+}
+
+// adjustInput 调整视图输入（原 stageInput 的 mode 1 分支）。
+func (pw *imageEditor) adjustInput(ev ui.InputEvent) bool {
 	it := pw.page.itemByID(pw.itemID)
 	if it == nil {
 		return false
@@ -730,17 +925,12 @@ func (pw *imageEditor) enterAdjust() {
 		}
 	}
 	if !pw.srcReady {
-		// 展示源取自原文件（≤1600px），保证放大后有足够清晰度
-		if src, err := decodeImageFile(it.path); err == nil {
-			pw.srcRGBA = downscale(src, 1600)
-		} else if it.small != nil {
-			pw.srcRGBA = downscale(it.small, 1600)
-		}
-		pw.srcReady = true
+		pw.loadSrc() // 展示源取自原文件（≤1600px，按 rot 旋转），放大后有足够清晰度
 	}
 }
 
 // applyCorners 应用用户锚定的四角：重新矫正、更新预览与导出数据。
+// 不改 rectOK——它记录的是自动检测是否成功，重置回自动检测时要用。
 func (pw *imageEditor) applyCorners() {
 	p, it := pw.page, pw.page.itemByID(pw.itemID)
 	if it == nil {
@@ -748,7 +938,6 @@ func (pw *imageEditor) applyCorners() {
 	}
 	quad := pw.corners
 	it.userQuad = &quad
-	it.rectOK = true
 	pw.mode = 0
 	pw.generateResult()
 	go func() {
@@ -780,22 +969,27 @@ func (pw *imageEditor) resetAuto() {
 	}()
 }
 
-// generateResult 按当前开关与有效四角后台生成结果大图（与导出同一管线）。
+// generateResult 按本图开关与有效四角后台生成结果大图（与导出同一管线：
+// 旋转 → 矫正 → 增强 → 框选裁剪）。
 func (pw *imageEditor) generateResult() {
-	p, it := pw.page, pw.page.itemByID(pw.itemID)
+	it := pw.page.itemByID(pw.itemID)
 	if it == nil {
 		return
 	}
 	quad, ok := it.effectiveQuad()
-	rectOn, enhOn := p.rectifyOn, p.enhanceOn
+	rectOn, enhOn := it.rectify, it.enhance
+	rot, crop := it.rot, it.crop
 	path := it.path
 	pw.version++
 	v := pw.version
 	pw.generating = true
-	pw.result = nil
+	pw.resultImg = nil
 	go func() {
-		var bmp *ui.Bitmap
+		var rimg *image.RGBA
 		if img, err := decodeImageFile(path); err == nil {
+			if rot != 0 {
+				img = rotImage(img, rot)
+			}
 			if rectOn && ok {
 				w, h := docscan.OutputSize(quad)
 				if m := max(w, h); m > 2400 {
@@ -803,16 +997,19 @@ func (pw *imageEditor) generateResult() {
 					w, h = int(float64(w)*s), int(float64(h)*s)
 				}
 				img = docscan.Rectify(img, quad, w, h)
-				if enhOn {
-					img = docscan.Enhance(img)
-				}
 			}
-			bmp = ui.NewBitmap(downscale(img, 1600))
+			if enhOn {
+				img = docscan.Enhance(img)
+			}
+			if crop != nil {
+				img = cropFrac(img, *crop)
+			}
+			rimg = downscale(img, 1600)
 		}
 		if v != pw.version { // 期间参数又变了，丢弃过期结果
 			return
 		}
-		pw.result = bmp
+		pw.resultImg = rimg
 		pw.generating = false
 		pw.win.Invalidate()
 	}()

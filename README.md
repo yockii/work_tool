@@ -28,7 +28,7 @@
 
 | 工具 | 功能 |
 |---|---|
-| 图片转 PDF | 图片合并导出为 PDF；拍照件自动纸张检测、透视矫正、背景压白 |
+| 图片转 PDF | 图片合并导出为 PDF；默认原图直出，拍照件的歪斜文档可在单图编辑里开启矫正（自动/手动四角）与背景压白 |
 | 二维码 | 文本生成二维码；从图片读取二维码内容（含数电发票字段解析） |
 
 ### 任务栏托盘与设置
@@ -72,7 +72,7 @@ claude mcp add work-tool -- "<安装目录>/work-tool-mcp.exe"
 
 ```bash
 work_tool.exe convert 图片1.jpg 图片2.png -o 输出.pdf
-# 顺序即页序；--no-rectify 关拍照矫正；--no-enhance 关增强；--append 追加到已有 PDF
+# 顺序即页序；默认原图直出，--rectify 矫正拍照件、--enhance 背景压白；--append 追加到已有 PDF
 work_tool.exe qrcode-gen 内容 -o qrcode.png
 work_tool.exe qrcode-read 图片.png
 ```

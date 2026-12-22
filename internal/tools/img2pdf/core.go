@@ -7,7 +7,9 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,13 +39,24 @@ type ImageReport struct {
 	Err           string          // 非空表示该张处理失败，已回退原图
 }
 
+// ImageOptions 是单张图片的处理选项。
+// 管线顺序：旋转 → 矫正（四角在旋转后坐标）→ 增强 → 裁剪（最终图上的归一化矩形）。
+type ImageOptions struct {
+	Rectify  bool            // 拍照矫正（透视拉正 + 裁背景）
+	Enhance  bool            // 扫描增强（背景压白）
+	Rotation int             // 顺时针旋转 90°×Rotation（0-3）
+	Corners  *[4]image.Point // 手动四角（旋转后坐标）；nil=自动检测
+	Crop     *[4]float64     // 框选裁剪（最终图归一化矩形 x0,y0,x1,y1 ∈ 0-1）；nil=不裁
+}
+
 // ConvertOptions 是 Convert 的行为选项。
 type ConvertOptions struct {
-	Rectify  bool                   // 拍照矫正（透视拉正 + 裁背景）
-	Enhance  bool                   // 扫描增强（背景压白）
-	Append   bool                   // true=追加到已存在的 PDF；false=覆盖/新建
-	Corners  map[int][4]image.Point // 按下标的手动四角（原图坐标）；缺省走自动检测
-	Progress func(done, total int)  // 进度回调（GUI 用它刷新状态栏；可为 nil）
+	// Images 按下标给出每张图的处理选项；未给出的下标按原图直出。
+	// 矫正/增强只发生在显式要求的图片上——自动检测不再隐式发生，
+	// 扫描件等"非常正"的图不会被误矫正（2026-12-21 用户决策）。
+	Images   map[int]ImageOptions
+	Append   bool                  // true=追加到已存在的 PDF；false=覆盖/新建
+	Progress func(done, total int) // 进度回调（GUI 用它刷新状态栏；可为 nil）
 }
 
 // Convert 把图片按顺序合并导出为一个 PDF（每张图片独占一页）。
@@ -89,28 +102,39 @@ func Convert(ctx context.Context, paths []string, out string, opts ConvertOption
 			reports[i].Width, reports[i].Height = b.Dx(), b.Dy()
 		}
 
-		// 四角解析：手动锚定优先，其次自动检测；矫正/增强按开关
-		if !opts.Rectify && !opts.Enhance {
-			continue // 原图直接交给 pdfcpu
+		// 单图选项：未给出的下标按原图直出（不检测、不矫正、不增强、不旋转）
+		o, has := opts.Images[i]
+		if !has || (!o.Rectify && !o.Enhance && o.Rotation == 0 && o.Crop == nil) {
+			continue
 		}
 		if src == nil {
 			continue // 解码失败：回退原图，导出交给 pdfcpu
 		}
+		if o.Rotation != 0 {
+			src = rotImage(src, o.Rotation)
+			b := src.Bounds()
+			reports[i].Width, reports[i].Height = b.Dx(), b.Dy()
+		}
 		var quad *([4]image.Point)
-		if q, ok := opts.Corners[i]; ok {
-			quad = &q
-		} else if q, ok := detectQuadFull(src); ok {
-			quad = &q
+		if o.Corners != nil {
+			quad = o.Corners // 旋转后坐标
+		} else if o.Rectify {
+			if q, ok := detectQuadFull(src); ok { // 在旋转后的图上检测
+				quad = &q
+			}
 		}
 		reports[i].Quad = quad
 
 		img := src
-		if opts.Rectify && quad != nil {
+		if o.Rectify && quad != nil {
 			outW, outH := docscan.OutputSize(*quad)
 			img = docscan.Rectify(img, *quad, outW, outH)
 		}
-		if opts.Enhance {
+		if o.Enhance {
 			img = docscan.Enhance(img)
+		}
+		if o.Crop != nil {
+			img = cropFrac(img, *o.Crop)
 		}
 		f := filepath.Join(tmp, fmt.Sprintf("%04d-%s.png",
 			i+1, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))))
@@ -168,6 +192,55 @@ func detectQuadFull(src image.Image) ([4]image.Point, bool) {
 		q[i].Y = int(float64(q[i].Y) * sy)
 	}
 	return q, true
+}
+
+// rotImage 顺时针旋转 90°×steps（steps 取 0-3，其余归一化）。
+func rotImage(src image.Image, steps int) image.Image {
+	steps = ((steps % 4) + 4) % 4
+	if steps == 0 {
+		return src
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	var dw, dh int
+	if steps%2 == 1 {
+		dw, dh = h, w
+	} else {
+		dw, dh = w, h
+	}
+	out := image.NewRGBA(image.Rect(0, 0, dw, dh))
+	for y := 0; y < dh; y++ {
+		for x := 0; x < dw; x++ {
+			var sx, sy int
+			switch steps {
+			case 1: // 顺时针 90°
+				sx, sy = y, h-1-x
+			case 2: // 180°
+				sx, sy = w-1-x, h-1-y
+			case 3: // 顺时针 270°（=逆时针 90°）
+				sx, sy = w-1-y, x
+			}
+			out.SetRGBA(x, y, color.RGBAModel.Convert(src.At(b.Min.X+sx, b.Min.Y+sy)).(color.RGBA))
+		}
+	}
+	return out
+}
+
+// cropFrac 按归一化矩形（x0,y0,x1,y1 ∈ 0-1）裁剪；矩形无效时返回原图。
+func cropFrac(src image.Image, c [4]float64) image.Image {
+	b := src.Bounds()
+	clamp := func(v, lo, hi float64) float64 { return math.Min(math.Max(v, lo), hi) }
+	x0 := int(clamp(c[0], 0, 1) * float64(b.Dx()))
+	y0 := int(clamp(c[1], 0, 1) * float64(b.Dy()))
+	x1 := int(clamp(c[2], 0, 1) * float64(b.Dx()))
+	y1 := int(clamp(c[3], 0, 1) * float64(b.Dy()))
+	if x1-x0 < 8 || y1-y0 < 8 {
+		return src // 裁剪区过小：放弃裁剪
+	}
+	r := image.Rect(b.Min.X+x0, b.Min.Y+y0, b.Min.X+x1, b.Min.Y+y1)
+	out := image.NewRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	draw.ApproxBiLinear.Scale(out, out.Bounds(), src, r, draw.Over, nil)
+	return out
 }
 
 // decodeImageFile 读取并解码图片文件。
