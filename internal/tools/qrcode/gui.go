@@ -32,6 +32,7 @@ type page struct {
 	genSaved string
 	readRes  string
 	readErr  string
+	readName string // 最近读取的图片文件名
 
 	pending []func() // 构建期间攒下的操作，下一帧构建前执行
 }
@@ -50,9 +51,26 @@ func (p *page) OpenFiles(paths []string) {
 		return
 	}
 	p.tab = 1 // 切到读取页
+	p.readFiles(paths)
+	if p.win != nil {
+		p.win.Invalidate()
+	}
+}
+
+// readFiles 读取第一张图片里的二维码（发票码自动解析字段）。
+// 选择图片、拖入读取页、悬浮球注入共用这一条路径。
+func (p *page) readFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	p.readName = filepath.Base(paths[0])
+	if len(paths) > 1 {
+		p.readName += fmt.Sprintf("（共 %d 张，已读取第 1 张）", len(paths))
+	}
 	content, err := Read(paths[0])
 	if err != nil {
 		p.readErr = err.Error()
+		p.readRes = ""
 		return
 	}
 	p.readErr = ""
@@ -61,9 +79,6 @@ func (p *page) OpenFiles(paths []string) {
 		p.readRes = fmt.Sprintf(
 			"[数电发票] 号码 %s\n价税合计 ¥%s\n开票日期 %s\n票种 %s\n\n原始内容：\n%s",
 			q.Number, q.Amount, q.DateFormatted(), q.KindName(), q.Raw)
-	}
-	if p.win != nil {
-		p.win.Invalidate()
 	}
 }
 
@@ -150,11 +165,27 @@ func (p *page) logoLabel() string {
 	return "添加中心 Logo"
 }
 
-// readView 读取页。
+// readView 读取页：整页都接收拖入的图片（拖动时高亮提示区）。
 func (p *page) readView(c *ui.Context, t *ui.Theme) {
-	ui.Column(c).Grow(1).Fill().Padding(20).Gap(12).Children(func() {
-		if ui.PrimaryButton(c.Key("pick"), "选择图片").Clicked() {
-			p.later(p.pickAndRead)
+	area := ui.Column(c.Key("readarea")).Grow(1).Fill().Padding(20).Gap(12)
+	over := area.FileDragOver()
+	if paths := area.DroppedFiles(); len(paths) > 0 {
+		p.later(func() { p.readFiles(paths) })
+	}
+	area.Children(func() {
+		zone := ui.Column(c.Key("readzone")).MinHeight(110).Padding(16).Gap(10).
+			Radius(10).Border(2, t.Border).Center()
+		if over {
+			zone.Border(2, t.Accent).Background(t.Surface)
+		}
+		zone.Children(func() {
+			ui.Text(c, "把含二维码的图片拖到这里").FontSize(14).Bold()
+			if ui.PrimaryButton(c.Key("pick"), "选择图片").Clicked() {
+				p.later(p.pickAndRead)
+			}
+		})
+		if p.readName != "" {
+			ui.Text(c, p.readName).FontSize(12).TextColor(t.TextMuted).Wrap()
 		}
 		if p.readErr != "" {
 			ui.Text(c, p.readErr).FontSize(12).TextColor(ui.Hex("#DC2626")).Wrap()
@@ -252,17 +283,7 @@ func (p *page) pickAndRead() {
 	if err != nil || len(paths) == 0 {
 		return
 	}
-	content, err := Read(paths[0])
-	if err != nil {
-		p.readErr = err.Error()
-		return
-	}
-	p.readRes = content
-	if q := ParseInvoiceQR(content); q.IsInvoice {
-		p.readRes = fmt.Sprintf(
-			"[数电发票] 号码 %s\n价税合计 ¥%s\n开票日期 %s\n票种 %s\n\n原始内容：\n%s",
-			q.Number, q.Amount, q.DateFormatted(), q.KindName(), q.Raw)
-	}
+	p.readFiles(paths)
 }
 
 // toRGBA ui.Color 转光栅化用 color.RGBA。
