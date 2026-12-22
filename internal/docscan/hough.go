@@ -219,7 +219,6 @@ func edgeCoverage(corners [4]image.Point, edge []bool, dw, dh int) float64 {
 	return float64(hit) / float64(total)
 }
 
-
 // sideContrast 四条边的“内中性 − 外中性”对比度均值。
 // 真纸张：边内是中性白纸，边外是桌面/背景（非中性），对比度高；
 // 切在纸张内部的假四边形两侧都是纸，对比度趋近 0。

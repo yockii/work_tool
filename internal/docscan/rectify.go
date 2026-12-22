@@ -54,15 +54,15 @@ func sampleBilinear(img *image.RGBA, b image.Rectangle, x, y float64) (uint8, ui
 	ix1, iy1 := int(x1), int(y1)
 
 	get := func(px, py int) (r, g, bl float64) {
-		i := (py-b.Min.Y)*img.Stride + (px - b.Min.X)*4
+		i := (py-b.Min.Y)*img.Stride + (px-b.Min.X)*4
 		return float64(img.Pix[i]), float64(img.Pix[i+1]), float64(img.Pix[i+2])
 	}
 	r0, g0, b0 := get(ix0, iy0)
 	r1, g1, b1 := get(ix1, iy0)
 	r2, g2, b2 := get(ix0, iy1)
 	r3, g3, b3 := get(ix1, iy1)
-	w00, w10 := (1 - fx) * (1 - fy), fx * (1 - fy)
-	w01, w11 := (1 - fx) * fy, fx * fy
+	w00, w10 := (1-fx)*(1-fy), fx*(1-fy)
+	w01, w11 := (1-fx)*fy, fx*fy
 	lerp := func(a, b_, c, d float64) uint8 {
 		v := a*w00 + b_*w10 + c*w01 + d*w11
 		return uint8(math.Min(255, math.Max(0, v)) + 0.5)

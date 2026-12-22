@@ -127,8 +127,8 @@ func tryQuad(mask []bool, dw, dh int, scale float64) ([4]image.Point, bool) {
 	ordered := orderCorners(refined)
 	for i := range ordered {
 		quad[i] = image.Point{
-			X: int(float64(ordered[i].X) / scale + 0.5),
-			Y: int(float64(ordered[i].Y) / scale + 0.5),
+			X: int(float64(ordered[i].X)/scale + 0.5),
+			Y: int(float64(ordered[i].Y)/scale + 0.5),
 		}
 	}
 	return quad, true
@@ -579,7 +579,11 @@ func isConvex(q [4]image.Point) bool {
 
 // quadPlausible 校验四边形像一张“拍得还算正”的纸：
 // 占比 ≥15% 且 ≤92%（≈全画布的“四边形”其实是没 isolate 出纸），
-// 凸四边形，内角在 55°–125° 之间。
+// 凸四边形，最短边 ≥ 画面短边的 20%，内角在 55°–125° 之间。
+// 最短边守卫拦下退化/三角化的“四边形”——扫描件白底白纸时 Otsu 分割
+// 失准会产出两个相同坐标的角，零长度边让角度算出 NaN，各角度比较对
+// NaN 全为 false，四角就能一路漏到这里（实测 800×600 白底场景返回
+// (92,147)(740,147)(740,147)(293,470) 这类三角形）。
 func quadPlausible(q *[4]image.Point, w, h int) bool {
 	area := quadArea(*q)
 	if area < 0.15*float64(w*h) || area > 0.92*float64(w*h) {
@@ -588,9 +592,16 @@ func quadPlausible(q *[4]image.Point, w, h int) bool {
 	if !isConvex(*q) {
 		return false
 	}
+	minSide := float64(min(w, h)) * 0.20
+	for i := 0; i < 4; i++ {
+		a, b := q[i], q[(i+1)%4]
+		if math.Hypot(float64(a.X-b.X), float64(a.Y-b.Y)) < minSide {
+			return false
+		}
+	}
 	for i := 0; i < 4; i++ {
 		ang := cornerAngle(q[i], q[(i+1)%4], q[(i+3)%4])
-		if ang < 55 || ang > 125 {
+		if math.IsNaN(ang) || ang < 55 || ang > 125 {
 			return false
 		}
 	}
