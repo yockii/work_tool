@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.6
+
+### 新增
+- **批量打印**：PDF、图片、Word、Excel、PPT 混在一起一次打完。每个文件可设
+  页码范围、方向、缩放，以及多条打印方案（份数、纸张、彩色/黑白、单双面、
+  打印机），如 3 份 A3 彩色 + 2 份 A4 彩色 + 3 份 A4 黑白；Excel 可按方案
+  勾选工作表。Word/Excel/PPT 借用本机的 Office、WPS 或 LibreOffice 在后台
+  转换（只有 LibreOffice 时 Excel 不能按工作表选）。
+  CLI `batch-print` / `office-to-pdf`，MCP `batch_print` / `office_to_pdf`
+
+### 改进
+- 更新时改为弹出小进度窗口，显示下载与安装进度；设置窗口与托盘菜单检查到
+  新版本后也能直接安装，不必回到主界面
+
+### 修复
+- 发票打印列表为空时，拖放区被挤到中间、左侧留出大块空白
+
 ## 0.1.5
 
 ### 新增
