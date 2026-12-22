@@ -217,22 +217,21 @@ func (sw *settingsWindow) updateSection(c *ui.Context, t *ui.Theme) {
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Textf(c, "当前版本 v%s", buildinfo.Version).FontSize(12).TextColor(t.TextMuted)
 			ui.Text(c, sw.app.progress).FontSize(12).TextColor(t.TextMuted).Wrap().Grow(1)
-			if ui.Button(c.Key("check"), sw.checkLabel()).Disabled(sw.app.updating).Clicked() {
-				sw.app.checkNow()
+			label := sw.app.updateLabel("立即检查更新")
+			var btn ui.Element
+			if sw.app.update != nil && !sw.app.updating {
+				btn = ui.PrimaryButton(c.Key("install"), label) // 有新版本时突出显示
+			} else {
+				btn = ui.Button(c.Key("check"), label).Disabled(sw.app.updating)
+			}
+			if btn.Clicked() {
+				sw.app.onUpdateClicked()
 			}
 		})
 	})
 	if sw.interval != prev {
 		sw.saveSettings()
 	}
-}
-
-// checkLabel 手动检查按钮的文字。
-func (sw *settingsWindow) checkLabel() string {
-	if sw.app.updating {
-		return "检查中…"
-	}
-	return "立即检查更新"
 }
 
 // openSettings 打开设置窗口；已打开则聚焦。

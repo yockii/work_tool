@@ -62,6 +62,7 @@ type App struct {
 	cfg         settings.Config
 	quitting    bool            // 用户从托盘明确退出；此时放行窗口关闭
 	settingsWin *settingsWindow // 设置窗口；nil 未打开
+	updateWin   *updateWindow   // 更新进度窗口；nil 未打开
 	ball        *floatBall      // 桌面悬浮球；nil 未显示
 	// agentCopiedAt 是上次复制 Agent 接入说明的时间（显示「已复制」提示）
 	agentCopiedAt time.Time
@@ -159,7 +160,11 @@ func (a *App) menuItems() []*mygo.MenuItem {
 	}
 	return append(items,
 		mygo.Separator(),
-		&mygo.MenuItem{ID: "check", Label: "检查更新", Click: func(*mygo.MenuItem, *mygo.Window) { a.checkNow() }},
+		&mygo.MenuItem{ID: "check", Label: "检查更新", Click: func(*mygo.MenuItem, *mygo.Window) {
+			// 主窗口可能缩在托盘里：先显示出来，检查结果与安装按钮都在它底部
+			a.showLauncher()
+			a.onUpdateClicked()
+		}},
 		&mygo.MenuItem{ID: "settings", Label: "设置", Click: func(*mygo.MenuItem, *mygo.Window) { a.openSettings() }},
 		mygo.Separator(),
 		&mygo.MenuItem{ID: "quit", Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
@@ -217,11 +222,13 @@ func (a *App) autoCheck() {
 		a.launcher.Update(func() {
 			a.update = up
 			a.progress = "发现新版本 v" + up.Version
+			a.invalidate()
 		})
 	}
 }
 
-// checkNow 手动触发检查（托盘/设置界面入口）：结果反映在状态文字里。
+// checkNow 手动检查更新：结果反映在主界面与设置窗口的状态文字里，
+// 发现新版本后两处的更新按钮都变成「安装并重启」。
 func (a *App) checkNow() {
 	if a.updating {
 		return
@@ -244,11 +251,13 @@ func (a *App) checkNow() {
 				a.update = up
 				a.progress = "发现新版本 v" + up.Version
 			}
+			a.invalidate()
 		})
 	}()
 }
 
-// onUpdateClicked 处理更新入口点击：没有已知新版本就先检查，有就安装。
+// onUpdateClicked 处理更新按钮（主界面与设置窗口共用）：
+// 没有已知新版本就先检查，有就下载安装并重启。
 func (a *App) onUpdateClicked() {
 	if a.updating {
 		return
@@ -257,56 +266,70 @@ func (a *App) onUpdateClicked() {
 		a.install()
 		return
 	}
-	a.updating = true
-	a.progress = "正在检查更新…"
-	a.invalidate()
-	go func() {
-		up, err := mygo.Updater.Check(context.Background())
-		a.launcher.Update(func() {
-			a.updating = false
-			switch {
-			case err != nil:
-				a.progress = "检查失败：" + err.Error()
-			case up == nil:
-				a.progress = "已是最新版本"
-			default:
-				a.update = up
-				a.progress = "发现新版本 v" + up.Version
-			}
-		})
-	}()
+	a.checkNow()
+}
+
+// updateLabel 是更新按钮的文字；idle 是没有已知新版本时的文字。
+func (a *App) updateLabel(idle string) string {
+	switch {
+	case a.updating && a.update != nil:
+		return "下载中…"
+	case a.updating:
+		return "检查中…"
+	case a.update != nil:
+		return fmt.Sprintf("安装 v%s 并重启", a.update.Version)
+	}
+	return idle
 }
 
 // install 下载新版本（优先增量包，失败回退完整包），完成后重启应用。
+// 进度在单独的小窗口里显示（见 updatewin.go），主界面与设置窗口只同步一行状态。
 func (a *App) install() {
 	up := a.update
+	if up == nil || a.updating {
+		return
+	}
 	a.updating = true
-	a.progress = "正在下载 0%"
+	a.progress = "正在更新到 v" + up.Version + "…"
 	a.invalidate()
+	uw := a.showUpdateWindow(up.Version)
 	go func() {
 		err := up.Install(context.Background(), func(done, total int64) {
-			pct := 0
-			if total > 0 {
-				pct = int(done * 100 / total)
-			}
 			a.launcher.Update(func() {
-				a.progress = fmt.Sprintf("正在下载 %d%%", pct)
+				uw.done, uw.total = done, total
+				if total > 0 && done >= total {
+					uw.stage = stageInstall
+				}
+				uw.win.Invalidate()
 			})
 		})
 		a.launcher.Update(func() {
 			if err != nil {
 				a.updating = false
 				a.progress = "更新失败：" + err.Error()
+				uw.stage, uw.err = stageFailed, err.Error()
+				uw.win.Invalidate()
+				a.invalidate()
 				return
 			}
-			mygo.App.Relaunch()
+			uw.stage = stageRestart
+			uw.win.Invalidate()
+			// 留一眼「安装完成」再重启
+			time.AfterFunc(restartDelay, func() { a.launcher.Update(func() { mygo.App.Relaunch() }) })
 		})
 	}()
 }
 
+// restartDelay 是安装完成到自动重启之间的停顿。
+const restartDelay = 800 * time.Millisecond
+
+// invalidate 刷新显示更新状态的窗口（主界面与设置窗口）。
 func (a *App) invalidate() {
 	if a.launcher != nil {
 		a.launcher.Invalidate()
+	}
+	if a.settingsWin != nil && a.settingsWin.win != nil {
+		a.settingsWin.win.Invalidate()
 	}
 }
 
@@ -414,15 +437,7 @@ func (a *App) updateRow(c *ui.Context) {
 	t := c.Theme()
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 		if mygo.Updater.Enabled() {
-			label := "检查更新"
-			switch {
-			case a.updating && a.update != nil:
-				label = "下载中…"
-			case a.updating:
-				label = "检查中…"
-			case a.update != nil:
-				label = fmt.Sprintf("安装 v%s 并重启", a.update.Version)
-			}
+			label := a.updateLabel("检查更新")
 			if ui.Button(c.Key("update"), label).Disabled(a.updating).Clicked() {
 				a.onUpdateClicked()
 			}
