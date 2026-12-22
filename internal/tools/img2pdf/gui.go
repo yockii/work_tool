@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/yockii/work_tool/internal/clipimg"
 	"github.com/yockii/work_tool/internal/docscan"
 )
 
@@ -98,11 +99,18 @@ func (p *page) View(c *ui.Context) {
 		}
 	}
 	t := c.Theme()
+	// Ctrl+V 粘贴图片（焦点在输入框时留给输入框粘贴文字）
+	if !c.FocusTakesText() && c.Shortcut(ui.Cmd, ui.KeyV) {
+		p.later(p.paste)
+	}
 	ui.Column(c).Fill().Padding(20).Gap(14).Children(func() {
 		// 操作行
 		ui.Row(c).Gap(10).Children(func() {
 			if ui.PrimaryButton(c.Key("add"), "添加图片").Clicked() {
 				p.later(p.pick) // 对话框会阻塞主线程，排到帧外打开
+			}
+			if ui.Button(c.Key("paste"), "粘贴").Disabled(p.exporting).Clicked() {
+				p.later(p.paste)
 			}
 			if ui.Button(c.Key("clear"), "清空").Disabled(len(p.items) == 0 || p.exporting).Clicked() {
 				p.later(func() {
@@ -144,7 +152,7 @@ func (p *page) dropZone(c *ui.Context) {
 		zone.Grow(1) // 还没图时占满剩余高度，把导出栏压到底部
 	}
 	zone.Children(func() {
-		ui.Text(c, "把图片拖到这里").FontSize(14).Bold()
+		ui.Text(c, "把图片拖到这里，或按 Ctrl+V 粘贴").FontSize(14).Bold()
 		ui.Text(c, "支持拍照件自动矫正；jpg / png / webp / tiff / avif，可多张").
 			FontSize(12).TextColor(t.TextMuted)
 	})
@@ -238,6 +246,26 @@ func (p *page) pick() {
 	p.addFiles(paths)
 }
 
+// pasteSource 取剪贴板里的图片路径（测试替换为假数据源）。
+var pasteSource = clipimg.Paste
+
+// paste 把剪贴板里的图片加入列表：复制的图片文件、网页「复制图片」、截图。
+func (p *page) paste() {
+	if p.exporting {
+		return
+	}
+	paths, err := pasteSource()
+	if err != nil {
+		p.status = err.Error()
+		return
+	}
+	n := len(p.items)
+	p.addFiles(paths)
+	if len(p.items) == n {
+		p.status = "剪贴板里没有新的图片（已在列表中，或不是支持的图片格式）"
+	}
+}
+
 // addFiles 加入新图片（按扩展名过滤、去重），并后台处理（解码 + 检测 + 预览）。
 func (p *page) addFiles(paths []string) {
 	fresh := p.filterNew(paths)
@@ -249,7 +277,9 @@ func (p *page) addFiles(paths []string) {
 	for _, it := range fresh {
 		go func() {
 			p.prepare(it)
-			p.win.Invalidate()
+			if p.win != nil {
+				p.win.Invalidate()
+			}
 		}()
 	}
 }

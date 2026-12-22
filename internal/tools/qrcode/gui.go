@@ -12,6 +12,8 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/yockii/work_tool/internal/clipimg"
 )
 
 // page 是二维码工具的界面状态。
@@ -97,6 +99,10 @@ func (p *page) View(c *ui.Context) {
 		}
 	}
 	t := c.Theme()
+	// Ctrl+V 粘贴图片即读取（任一页；焦点在输入框时留给输入框粘贴文字）
+	if !c.FocusTakesText() && c.Shortcut(ui.Cmd, ui.KeyV) {
+		p.later(p.pasteRead)
+	}
 	ui.Column(c).Fill().Children(func() {
 		ui.Tabs(c, &p.tab, "生成", "读取")
 		switch p.tab {
@@ -179,10 +185,15 @@ func (p *page) readView(c *ui.Context, t *ui.Theme) {
 			zone.Border(2, t.Accent).Background(t.Surface)
 		}
 		zone.Children(func() {
-			ui.Text(c, "把含二维码的图片拖到这里").FontSize(14).Bold()
-			if ui.PrimaryButton(c.Key("pick"), "选择图片").Clicked() {
-				p.later(p.pickAndRead)
-			}
+			ui.Text(c, "把含二维码的图片拖到这里，或按 Ctrl+V 粘贴").FontSize(14).Bold()
+			ui.Row(c).Gap(10).Children(func() {
+				if ui.PrimaryButton(c.Key("pick"), "选择图片").Clicked() {
+					p.later(p.pickAndRead)
+				}
+				if ui.Button(c.Key("paste"), "粘贴图片").Clicked() {
+					p.later(p.pasteRead)
+				}
+			})
 		})
 		if p.readName != "" {
 			ui.Text(c, p.readName).FontSize(12).TextColor(t.TextMuted).Wrap()
@@ -271,6 +282,24 @@ func (p *page) pickLogo() {
 	}
 	p.logoPath = paths[0]
 	p.logoName = filepath.Base(paths[0])
+}
+
+// pasteSource 取剪贴板里的图片路径（测试替换为假数据源）。
+var pasteSource = clipimg.Paste
+
+// pasteRead 读取剪贴板里的图片（截图、网页「复制图片」、复制的图片文件），
+// 并切到读取页显示结果。剪贴板里没有图片时：在读取页提示原因；
+// 在生成页则不打扰（用户可能只是想粘贴文字）。
+func (p *page) pasteRead() {
+	paths, err := pasteSource()
+	if err != nil {
+		if p.tab == 1 {
+			p.readName, p.readRes, p.readErr = "", "", err.Error()
+		}
+		return
+	}
+	p.tab = 1
+	p.readFiles(paths)
 }
 
 // pickAndRead 选择图片并读取二维码内容（发票码自动解析字段）。
