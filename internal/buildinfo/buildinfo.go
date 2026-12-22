@@ -5,5 +5,5 @@ package buildinfo
 const (
 	Name    = "办公小工具箱"
 	Slug    = "work-tool"
-	Version = "0.1.6"
+	Version = "0.1.7"
 )
