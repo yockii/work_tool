@@ -254,6 +254,10 @@ func decodeImageFile(path string) (image.Image, error) {
 }
 
 // downscale 等比缩到最长边 ≤maxSide（不放大）。
+//
+// 缩小用 BiLinear 内核（支撑域随缩小比例放大，等效区域平均）：
+// ApproxBiLinear 每个输出像素只采样 2×2 源像素，大幅缩小时会跳过
+// 大部分像素，扫描件的表格细线（1–3px）时有时无、文字糊成一团。
 func downscale(src image.Image, maxSide int) *image.RGBA {
 	b := src.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -269,6 +273,16 @@ func downscale(src image.Image, maxSide int) *image.RGBA {
 		dh = 1
 	}
 	out := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	draw.ApproxBiLinear.Scale(out, out.Bounds(), src, b, draw.Over, nil)
+	scaleInto(out, out.Bounds(), src, b)
 	return out
+}
+
+// scaleInto 把 src 的 sr 区域缩放画进 dst 的 dr：缩小用抗混叠的 BiLinear
+// 内核，放大（或等大）用更快的 ApproxBiLinear（放大不会丢像素）。
+func scaleInto(dst *image.RGBA, dr image.Rectangle, src image.Image, sr image.Rectangle) {
+	if dr.Dx() < sr.Dx() || dr.Dy() < sr.Dy() {
+		draw.BiLinear.Scale(dst, dr, src, sr, draw.Over, nil)
+		return
+	}
+	draw.ApproxBiLinear.Scale(dst, dr, src, sr, draw.Over, nil)
 }

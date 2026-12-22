@@ -54,9 +54,9 @@ func (pw *imageEditor) composeView() {
 		buf.Pix[i] = 0
 	}
 	dx, dy, dw, dh := pw.viewLayout()
-	draw.ApproxBiLinear.Scale(buf,
+	pw.viewMip.draw(buf,
 		image.Rect(int(dx), int(dy), int(math.Round(dx+dw)), int(math.Round(dy+dh))),
-		pw.resultImg, pw.resultImg.Bounds(), draw.Over, nil)
+		pw.resultImg)
 
 	if pw.mode == 2 {
 		x0, y0, x1, y1 := pw.cropRectStage()
@@ -88,7 +88,11 @@ func (pw *imageEditor) viewLayout() (dx, dy, dw, dh float64) {
 	rw := float64(pw.resultImg.Bounds().Dx())
 	rh := float64(pw.resultImg.Bounds().Dy())
 	s0 := math.Min(stageW/rw, stageH/rh)
-	s := s0 * float64(pw.vzoom)
+	z := float64(pw.vzoom)
+	if z <= 0 { // 零值兜底：未初始化的缩放会把结果图画成 0×0（大图空白）
+		z = 1
+	}
+	s := s0 * z
 	dw, dh = rw*s, rh*s
 	dx = (stageW-dw)/2 + float64(pw.vpanX)
 	dy = (stageH-dh)/2 + float64(pw.vpanY)
@@ -235,4 +239,37 @@ func (pw *imageEditor) loadSrc() {
 
 func clamp01(v float64) float64 {
 	return math.Min(math.Max(v, 0), 1)
+}
+
+// mipmap 是一张图逐级减半的缓存，供舞台每帧合成使用。
+//
+// 舞台合成在交互中逐帧发生（缩放、平移、拖手柄），抗混叠的 BiLinear
+// 内核直接从 1600px 缩到舞台要 ~60ms，会卡顿；而快速的 ApproxBiLinear
+// 在缩小超过一半时会跳过源像素，扫描件的表格细线断断续续。
+// 所以预先（每张源图一次）用 BiLinear 生成 1/2、1/4… 级，合成时挑
+// “刚好不小于目标尺寸”的一级再用 ApproxBiLinear：缩放比始终 ≥0.5，
+// 不跳像素，又只有几毫秒。
+type mipmap struct {
+	src    *image.RGBA
+	levels []*image.RGBA // levels[0] 为原图，其后逐级减半
+}
+
+// draw 把 src 缩放画进 dst 的 dr（src 变化时重建缓存）。
+func (m *mipmap) draw(dst *image.RGBA, dr image.Rectangle, src *image.RGBA) {
+	if m.src != src {
+		m.src = src
+		m.levels = []*image.RGBA{src}
+		for l := src; max(l.Bounds().Dx(), l.Bounds().Dy()) > 256; {
+			l = downscale(l, max(l.Bounds().Dx(), l.Bounds().Dy())/2)
+			m.levels = append(m.levels, l)
+		}
+	}
+	pick := m.levels[0]
+	for _, l := range m.levels[1:] {
+		if l.Bounds().Dx() < dr.Dx() || l.Bounds().Dy() < dr.Dy() {
+			break
+		}
+		pick = l
+	}
+	draw.ApproxBiLinear.Scale(dst, dr, pick, pick.Bounds(), draw.Over, nil)
 }

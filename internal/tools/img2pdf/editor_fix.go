@@ -8,8 +8,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 
-	"golang.org/x/image/draw"
-
 	"github.com/egoist/mygo/ui"
 )
 
@@ -53,8 +51,7 @@ func (pw *imageEditor) composeEdit(it *item, accent ui.Color) {
 	dy := int(float64(pw.panY) + z*offY)
 	dw := int(float64(it.fw)*s*z) + 1
 	dh := int(float64(it.fh)*s*z) + 1
-	draw.ApproxBiLinear.Scale(buf, image.Rect(dx, dy, dx+dw, dy+dh),
-		pw.srcRGBA, pw.srcRGBA.Bounds(), draw.Over, nil)
+	pw.editMip.draw(buf, image.Rect(dx, dy, dx+dw, dy+dh), pw.srcRGBA)
 
 	var dp [4]image.Point
 	for i := range dp {

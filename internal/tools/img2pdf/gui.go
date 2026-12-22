@@ -470,6 +470,7 @@ type imageEditor struct {
 	vpanY      float32
 	viewBmp    *ui.Bitmap // 结果视图合成位图
 	viewBuf    *image.RGBA
+	viewMip    mipmap // 结果大图的逐级减半缓存（合成时抗混叠且快）
 	lastVSig   viewSig
 	vpanning   bool
 	vLastX     float32
@@ -486,6 +487,7 @@ type imageEditor struct {
 
 	editBmp *ui.Bitmap // 调整视图合成位图（原图+标注）
 	editBuf *image.RGBA
+	editMip mipmap // 调整视图展示源的逐级减半缓存
 	lastSig editSig
 
 	dragHandle int  // 正在拖拽的手柄下标；-1 无
@@ -572,7 +574,7 @@ func (p *page) openEditor(it *item) {
 		pw.win.Focus()
 		return
 	}
-	pw := &imageEditor{page: p, itemID: it.id, title: it.name, path: it.path, zoom: 1}
+	pw := &imageEditor{page: p, itemID: it.id, title: it.name, path: it.path, zoom: 1, vzoom: 1}
 	pw.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:     it.name,
 		Width:     824,
