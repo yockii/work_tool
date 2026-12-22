@@ -60,7 +60,7 @@ type App struct {
 	tools       map[string]*toolWindow
 	tray        *mygo.Tray
 	cfg         settings.Config
-	quitting    bool            // 用户从托盘明确退出；此时放行窗口关闭
+	quitting    bool            // 应用正在退出或重启；此时放行窗口关闭
 	settingsWin *settingsWindow // 设置窗口；nil 未打开
 	updateWin   *updateWindow   // 更新进度窗口；nil 未打开
 	ball        *floatBall      // 桌面悬浮球；nil 未显示
@@ -112,6 +112,11 @@ func (a *App) later(fn func()) { a.pending = append(a.pending, fn) }
 func (a *App) SetLauncher(w *mygo.Window) {
 	a.launcher = w
 	_ = w.SetIcon(a.icon)
+
+	// 整个应用要退出时（托盘退出、更新后重启、系统菜单退出）必须放行窗口关闭：
+	// 任何一个窗口拦下关闭，退出与重启都会被取消，更新就会停在「安装完成」不重启。
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
+	mygo.App.OnQuitCanceled(func() { a.quitting = false })
 
 	// 关闭主窗口：按设置决定缩到任务栏还是真的关闭
 	w.OnClose(func(e *mygo.CloseEvent) {
@@ -180,9 +185,8 @@ func (a *App) showLauncher() {
 	a.launcher.Focus()
 }
 
-// quit 用户明确退出：绕过“关闭缩托盘”，整个应用退出。
+// quit 用户明确退出整个应用（“关闭缩托盘”由 OnBeforeQuit 放行）。
 func (a *App) quit() {
-	a.quitting = true
 	mygo.App.Quit()
 }
 
