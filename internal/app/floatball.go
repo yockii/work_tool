@@ -32,7 +32,7 @@ import (
 //     浮出窗口会因失焦立刻关闭。
 
 const (
-	ballWindowSize  = 72 // 球窗口边长（DIP）：四周留出呼吸灯光晕的空间
+	ballWindowSize  = 64 // 球窗口边长（DIP）
 	ballSize        = 52 // 球本体直径
 	ballDragSlop    = 4  // 指针移动超过即视为拖动
 	ballClickIgnore = 300 * time.Millisecond
@@ -157,42 +157,36 @@ func (fb *floatBall) ballView(c *ui.Context) {
 	c.Root().Background(ui.Transparent)
 	breathe := !fb.app.cfg.FloatBallStatic && !c.Preferences().ReduceMotion
 	active := fb.hovered || fb.panel != nil || fb.ballOver
-	stage := ui.Column(c).Fill().Center()
-	stage.Draw(func(p *ui.Painter, r ui.Rect) {
-		paintGlow(p, r, t.Accent, breathe, active)
-	})
-	stage.Children(func() {
-		ball := ui.Column(c.Key("ball")).Width(ballSize).Height(ballSize).
-			Radius(ballSize/2).Center().Background(t.Surface).Border(2, t.Accent.Alpha(0.45))
+	ui.Column(c).Fill().Center().Children(func() {
+		ball := ui.Column(c.Key("ball")).Width(ballSize).Height(ballSize).Radius(ballSize / 2).Center()
 		fb.hovered = ball.Hovered()
-		if fb.hovered || fb.panel != nil {
-			ball.Border(2, t.Accent)
-		}
-
 		fb.handleFileDrag(ball)
-		if fb.ballOver {
-			ball.Background(t.Accent).Border(2, t.Accent)
-		}
 		fb.handlePointer(ball)
-
+		dropping := fb.ballOver
+		ball.Draw(func(p *ui.Painter, r ui.Rect) {
+			paintBall(p, r, t.Accent, breathe, active, dropping)
+		})
 		ball.Children(func() {
 			if fb.icon != nil {
-				ui.Image(c, fb.icon).Width(30).Height(30)
+				ui.Image(c, fb.icon).Width(ballLogo).Height(ballLogo)
 			}
 		})
 	})
 }
 
-// 呼吸灯参数：一个周期的时长、光晕强弱范围。
+// 呼吸灯参数。
 const (
+	ballLogo     = 34 // 球中 Logo 边长（圆角方形，对角线小于球直径）
 	breathPeriod = 3200 * time.Millisecond
 	breathFPS    = 30 // 缓慢的明暗变化 30 帧足够平滑，常驻也省电
 )
 
-// paintGlow 在球的外圈画强调色光晕。breathe 时随时间缓慢明暗（只重绘不重建视图）；
-// active（悬停、面板打开、文件拖到球上）时光晕最亮且不再起伏。
-func paintGlow(p *ui.Painter, r ui.Rect, accent ui.Color, breathe, active bool) {
-	var k float32 // 0..1 光晕强度
+// paintBall 画球：内部透明露出 Logo，边缘一圈强调色描边，描边内侧是向圆心
+// 渐隐的光带。呼吸时光带随时间向内伸缩、明暗起伏（只重绘不重建视图）；
+// active（悬停、面板打开、文件拖到球上）时光带最亮且不再起伏；
+// dropping（文件拖到球上）时整球淡淡染上强调色。
+func paintBall(p *ui.Painter, r ui.Rect, accent ui.Color, breathe, active, dropping bool) {
+	k := float32(0.35) // 0..1 光带强度；关闭呼吸灯时保持柔和的静态光带
 	switch {
 	case active:
 		k = 1
@@ -200,11 +194,23 @@ func paintGlow(p *ui.Painter, r ui.Rect, accent ui.Color, breathe, active bool) 
 		phase := float64(p.Now().UnixMilli()%breathPeriod.Milliseconds()) / float64(breathPeriod.Milliseconds())
 		k = float32(0.5 - 0.5*math.Cos(2*math.Pi*phase))
 		p.AnimationFrameRate(breathFPS)
-	default:
-		return // 关闭呼吸灯：只保留描边
 	}
-	ball := ui.Rect{X: r.X + (r.W-ballSize)/2, Y: r.Y + (r.H-ballSize)/2, W: ballSize, H: ballSize}
-	p.Shadow(ball, ballSize/2, 0, 0, 6+6*k, 1+2*k, accent.Alpha(0.18+0.5*k))
+	rad := r.W / 2
+	// 浅浅的投影，让透明的球在浅色桌面上也有轮廓
+	p.Shadow(r, rad, 0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.25))
+	if dropping {
+		p.Fill(r, accent.Alpha(0.35), rad)
+	}
+	depth := rad * (0.16 + 0.24*k) // 光带从边缘向内的深度
+	p.FillRadialGradient(r, ui.RadialGradient{
+		Radius: rad,
+		Stops: []ui.GradientStop{
+			{Color: accent.Alpha(0), At: 1 - depth/rad},
+			{Color: accent.Alpha(0.2 + 0.55*k), At: 1},
+		},
+	}, rad)
+	edge := ui.Rect{X: r.X + 0.75, Y: r.Y + 0.75, W: r.W - 1.5, H: r.H - 1.5}
+	p.Stroke(edge, accent.Alpha(0.55+0.45*k), rad, 1.5)
 }
 
 // handleFileDrag 处理从其他应用拖到球上的文件。
@@ -283,9 +289,10 @@ func (fb *floatBall) openPanel(anchor ui.Rect, mode ballPanelMode) {
 	fb.mode = mode
 	fb.panelOver = false
 	h := len(registry.All())*(panelRowHeight+4) + 16 + 36
+	anchorRect := mygo.Rectangle{X: int(anchor.X), Y: int(anchor.Y), Width: int(anchor.W), Height: int(anchor.H)}
 	panel := mygo.NewFlyout(mygo.FlyoutOptions{
 		Parent:    fb.win,
-		Anchor:    mygo.Rectangle{X: int(anchor.X), Y: int(anchor.Y), Width: int(anchor.W), Height: int(anchor.H)},
+		Anchor:    anchorRect,
 		Placement: mygo.PlacementLeftStart,
 		Gap:       2, // 紧贴球：拖文件从球移到面板的路径不断
 		Width:     panelWidth,
@@ -296,6 +303,10 @@ func (fb *floatBall) openPanel(anchor ui.Rect, mode ballPanelMode) {
 		Content:   ui.View(fb.panelView),
 	})
 	fb.panel = panel
+	// 球和面板在缩放比例不同的副屏上时：面板先建在主屏、移到副屏时 Windows 按
+	// 新缩放把它等比缩小（mygo 放置浮出窗口时没拦这次缩放），面板变窄、离球远、
+	// 底部被截。此时它已在目标屏上，按同一锚点再放置一次即恢复原尺寸。
+	go panel.SetAnchor(anchorRect)
 	panel.OnClosed(func() {
 		if fb.panel == panel { // 换面板（拖入→点选）时旧面板晚到的关闭不影响新面板
 			fb.panel = nil
