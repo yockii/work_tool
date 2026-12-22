@@ -76,6 +76,7 @@ type App struct {
 	cfg         settings.Config
 	quitting    bool            // 用户从托盘明确退出；此时放行窗口关闭
 	settingsWin *settingsWindow // 设置窗口；nil 未打开
+	ball        *floatBall      // 桌面悬浮球；nil 未显示
 	pending     []func()        // 构建期攒下的操作（开窗等），下一帧 View 开头执行
 
 	updating bool         // 正在检查或安装
@@ -123,7 +124,13 @@ func (a *App) SetLauncher(w *mygo.Window) {
 		}
 	})
 
+	// 真正关闭主窗口（未缩托盘）时一并关掉悬浮球，免得它独自撑着应用不退出
+	w.OnClosed(func() { a.hideFloatBall() })
+
 	a.createTray()
+	if !a.cfg.HideFloatBall {
+		a.showFloatBall()
+	}
 	go a.updateLoop() // 启动即查（如到期），此后按间隔周期检查
 }
 

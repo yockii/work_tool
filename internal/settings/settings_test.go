@@ -76,3 +76,27 @@ func TestShouldCheckGate(t *testing.T) {
 		}
 	}
 }
+
+// 升级前的老设置文件没有悬浮球字段 → 悬浮球默认显示、位置未设定；
+// 拖动后的位置可往返持久化。
+func TestFloatBallSettings(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AppData", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	path, _ := Path()
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, []byte(`{"update_interval_hours":24,"close_to_tray":true}`), 0o644)
+
+	c := Load()
+	if c.HideFloatBall || c.FloatBallPlaced {
+		t.Fatalf("老设置文件应默认显示悬浮球且未定位: %+v", c)
+	}
+	c.FloatBallX, c.FloatBallY, c.FloatBallPlaced = 1500, 320, true
+	if err := Save(c); err != nil {
+		t.Fatal(err)
+	}
+	got := Load()
+	if !got.FloatBallPlaced || got.FloatBallX != 1500 || got.FloatBallY != 320 {
+		t.Fatalf("悬浮球位置未持久化: %+v", got)
+	}
+}

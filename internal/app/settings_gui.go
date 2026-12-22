@@ -16,6 +16,7 @@ type settingsWindow struct {
 	win       *mygo.Window
 	interval  string // 下拉当前选择
 	closeTray bool   // 勾选当前状态
+	floatBall bool   // 显示悬浮球
 }
 
 var intervalOptions = []string{"关闭", "每 24 小时", "每 72 小时（默认）", "每 7 天"}
@@ -62,8 +63,23 @@ func (sw *settingsWindow) view(c *ui.Context) {
 					FontSize(11).TextColor(t.TextMuted).Wrap()
 			})
 			ui.Checkbox(c.Key("closetray"), &sw.closeTray, "关闭主窗口时最小化到任务栏")
-			if sw.interval != prevInterval || sw.closeTray != prevTray {
+			// 悬浮球（变更即保存并立即显示/隐藏）
+			prevBall := sw.floatBall
+			ui.Column(c).Gap(6).Children(func() {
+				ui.Checkbox(c.Key("floatball"), &sw.floatBall, "显示桌面悬浮球")
+				ui.Text(c, "单击弹出工具，按住可拖动；把文件拖到球上，再拖到工具上即可打开").
+					FontSize(11).TextColor(t.TextMuted).Wrap()
+			})
+			if sw.interval != prevInterval || sw.closeTray != prevTray || sw.floatBall != prevBall {
 				sw.saveSettings()
+			}
+			if sw.floatBall != prevBall {
+				if sw.floatBall {
+					// 投递到构建之外执行（主窗口可能隐藏不渲染，不能用 app.later）
+					sw.win.Update(sw.app.showFloatBall)
+				} else {
+					sw.app.hideFloatBall()
+				}
 			}
 			// 立即检查 + 状态
 			ui.Row(c).Gap(10).Children(func() {
@@ -96,7 +112,7 @@ func (a *App) openSettings() {
 	sw.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:     "设置 — " + buildinfo.Name,
 		Width:     480,
-		Height:    430,
+		Height:    490,
 		MinWidth:  420,
 		MinHeight: 360,
 		StateKey:  "settings",
@@ -111,6 +127,7 @@ func (a *App) openSettings() {
 func (sw *settingsWindow) syncFromApp() {
 	sw.interval = intervalOptions[intervalToIndex(sw.app.cfg.UpdateIntervalHours)]
 	sw.closeTray = sw.app.cfg.CloseToTray
+	sw.floatBall = !sw.app.cfg.HideFloatBall
 }
 
 // saveSettings 把窗口状态写回应用设置并落盘（勾选/下拉变更时调用）。
@@ -118,6 +135,7 @@ func (sw *settingsWindow) saveSettings() {
 	h := intervalHours[intervalToIndex(sw.intervalIndex())]
 	sw.app.cfg.UpdateIntervalHours = h
 	sw.app.cfg.CloseToTray = sw.closeTray
+	sw.app.cfg.HideFloatBall = !sw.floatBall
 	_ = settings.Save(sw.app.cfg)
 }
 

@@ -18,6 +18,13 @@ type Config struct {
 	CloseToTray bool `json:"close_to_tray"`
 	// LastUpdateCheck 是上次（自动或手动）检查更新的时间。
 	LastUpdateCheck time.Time `json:"last_update_check"`
+	// HideFloatBall 为 true 时不显示桌面悬浮球（默认显示；
+	// 用“隐藏”而不是“显示”，老设置文件缺这个字段时也是显示）。
+	HideFloatBall bool `json:"hide_float_ball"`
+	// FloatBallX/Y 是悬浮球上次被拖到的位置；FloatBallPlaced 为 false 时用默认位置。
+	FloatBallX      int  `json:"float_ball_x"`
+	FloatBallY      int  `json:"float_ball_y"`
+	FloatBallPlaced bool `json:"float_ball_placed"`
 }
 
 // Defaults 返回默认设置。
