@@ -6,6 +6,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/yockii/work_tool/internal/buildinfo"
+	"github.com/yockii/work_tool/internal/tools/batchprint"
 	"github.com/yockii/work_tool/internal/tools/img2pdf"
 	"github.com/yockii/work_tool/internal/tools/invoiceprint"
 	"github.com/yockii/work_tool/internal/tools/qrcode"
@@ -23,6 +24,7 @@ func New() *mcp.Server {
 	img2pdf.RegisterMCP(server)
 	qrcode.RegisterMCP(server)
 	invoiceprint.RegisterMCP(server)
+	batchprint.RegisterMCP(server)
 
 	return server
 }

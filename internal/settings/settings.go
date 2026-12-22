@@ -40,6 +40,12 @@ type Config struct {
 	InvoicePerPage  int    `json:"invoice_per_page"`
 	InvoiceOrient   int    `json:"invoice_orient"`
 	InvoiceNoBorder bool   `json:"invoice_no_border"`
+	// 批量打印：上次用的打印机、新文件的默认打印方案（JSON，由批量打印工具解释）、
+	// 页面方向（0 自动 1 纵向 2 横向）与缩放（0 适合纸张 1 缩小过大页面 2 实际大小）
+	BatchPrinter string          `json:"batch_printer"`
+	BatchSchemes json.RawMessage `json:"batch_schemes,omitempty"`
+	BatchOrient  int             `json:"batch_orient"`
+	BatchScale   int             `json:"batch_scale"`
 }
 
 // Defaults 返回默认设置。
