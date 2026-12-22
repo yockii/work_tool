@@ -7,6 +7,7 @@ package registry
 import (
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -19,6 +20,9 @@ type Meta struct {
 	Desc   string   // 一句话说明
 	Icon   *ui.SVG  // 入口图标（SVG，随文本颜色渲染，避免字形缺失）
 	Accent ui.Color // 卡片点缀色（图标底座/悬停描边）
+	// Order 是在主界面、悬浮球面板里的排列顺序（小的在前）。不设时按注册顺序，
+	// 而注册顺序取决于 Go 的包初始化顺序（按导入路径字母序），不可控。
+	Order int
 }
 
 // Page 是一个工具的独立界面。
@@ -60,6 +64,7 @@ var registered []Tool
 // Register 注册一个工具，在工具包的 init 中调用。
 func Register(t Tool) {
 	registered = append(registered, t)
+	slices.SortStableFunc(registered, func(a, b Tool) int { return a.Meta.Order - b.Meta.Order })
 }
 
 // All 返回全部已注册工具。

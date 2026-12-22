@@ -39,6 +39,7 @@ func init() {
 			Name:   "图片转 PDF",
 			Desc:   "拖入图片，调整顺序，合并导出为一个 PDF 文件",
 			Accent: ui.Hex("#6366F1"),
+			Order:  10,
 			Icon:   iconImage,
 		},
 		NewPage: func() registry.Page { return newPage() },

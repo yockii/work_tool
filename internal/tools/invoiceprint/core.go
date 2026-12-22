@@ -19,6 +19,7 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
 
+	"github.com/yockii/work_tool/internal/printing"
 	"github.com/yockii/work_tool/internal/tools/img2pdf"
 )
 
@@ -271,7 +272,7 @@ func normalizeBoxes(c context.Context, path string) ([]byte, int, bool, error) {
 }
 
 // ComposeAndPrint 拼版到临时 PDF 并交给打印机（CLI 与 MCP 用；纸张方向跟随拼版结果）。
-func ComposeAndPrint(ctx context.Context, inputs []Input, layout Layout, job PrintJob) (Result, error) {
+func ComposeAndPrint(ctx context.Context, inputs []Input, layout Layout, job printing.Job) (Result, error) {
 	tmp, err := os.MkdirTemp("", "work-tool-invoice-print-")
 	if err != nil {
 		return Result{}, err
@@ -282,9 +283,12 @@ func ComposeAndPrint(ctx context.Context, inputs []Input, layout Layout, job Pri
 	if err != nil {
 		return res, err
 	}
-	job.Landscape = res.Landscape
+	job.Orient, job.Scale = printing.OrientPortrait, printing.ScaleFill // 拼版已按 A4 与留白排好，铺满整张纸
+	if res.Landscape {
+		job.Orient = printing.OrientLandscape
+	}
 	if job.Title == "" {
 		job.Title = fmt.Sprintf("发票 %d 页", res.Pages)
 	}
-	return res, Print(ctx, out, job)
+	return res, printing.Print(ctx, out, job)
 }

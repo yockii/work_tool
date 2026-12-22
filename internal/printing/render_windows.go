@@ -2,7 +2,7 @@
 
 // render_windows.go 用系统自带的 Windows.Data.Pdf（WinRT）把 PDF 页渲染成图片：
 // 预览与 GDI 打印都用它。纯 syscall 调 COM 虚表，不引入 cgo。
-package invoiceprint
+package printing
 
 import (
 	"bytes"
@@ -194,16 +194,62 @@ func RenderPDF(path string, dpi float64, maxPages int) ([]image.Image, error) {
 		return nil, err
 	}
 	var imgs []image.Image
-	err = renderPDFPages(data, dpi, maxPages, func(img image.Image) error {
+	err = renderPDFPages(data, firstPages(maxPages), fixedDPI(dpi), func(_ int, img image.Image) error {
 		imgs = append(imgs, img)
 		return nil
 	})
 	return imgs, err
 }
 
+// RenderPage 渲染第 page 页（从 1 开始），并返回文档总页数。
+func RenderPage(path string, page int, dpi float64) (image.Image, int, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	var img image.Image
+	total := 0
+	err = renderPDFPages(data, func(n int) []int {
+		total = n
+		if page < 1 || page > n {
+			return nil
+		}
+		return []int{page}
+	}, fixedDPI(dpi), func(_ int, im image.Image) error {
+		img = im
+		return nil
+	})
+	if err == nil && img == nil {
+		err = fmt.Errorf("没有第 %d 页（共 %d 页）", page, total)
+	}
+	return img, total, err
+}
+
+// pageSel 由文档总页数给出要渲染的页（从 1 开始）；dpiFor 由页面尺寸（英寸）给出渲染分辨率。
+type (
+	pageSel func(count int) []int
+	dpiFunc func(wIn, hIn float64) float64
+)
+
+func fixedDPI(dpi float64) dpiFunc { return func(float64, float64) float64 { return dpi } }
+
+// firstPages 选前 n 页（n≤0 为全部）。
+func firstPages(n int) pageSel {
+	return func(count int) []int {
+		if n > 0 && n < count {
+			count = n
+		}
+		pages := make([]int, count)
+		for i := range pages {
+			pages[i] = i + 1
+		}
+		return pages
+	}
+}
+
 // renderPDFPages 逐页渲染并回调（打印时逐页处理，避免整份文档的位图同时驻留内存）。
-// WinRT 调用都在同一个锁定的系统线程上完成。
-func renderPDFPages(data []byte, dpi float64, maxPages int, each func(image.Image) error) error {
+// WinRT 调用都在同一个锁定的系统线程上完成；回调也在该线程上执行。
+func renderPDFPages(data []byte, sel pageSel, dpi dpiFunc, each func(page int, img image.Image) error) error {
 	if pRoInit.Find() != nil || pOverStm.Find() != nil || pMemStm.Find() != nil {
 		return errNoRenderer
 	}
@@ -212,12 +258,12 @@ func renderPDFPages(data []byte, dpi float64, maxPages int, each func(image.Imag
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		pRoInit.Call(1) // RO_INIT_MULTITHREADED；已初始化时返回 S_FALSE/模式不同，均可继续
-		done <- renderOnThread(data, dpi, maxPages, each)
+		done <- renderOnThread(data, sel, dpi, each)
 	}()
 	return <-done
 }
 
-func renderOnThread(data []byte, dpi float64, maxPages int, each func(image.Image) error) error {
+func renderOnThread(data []byte, sel pageSel, dpi dpiFunc, each func(int, image.Image) error) error {
 	cls, err := hstring("Windows.Data.Pdf.PdfDocument")
 	if err != nil {
 		return err
@@ -254,9 +300,6 @@ func renderOnThread(data []byte, dpi float64, maxPages int, each func(image.Imag
 	if err := hr(call(doc, pdfDocPageCount, uintptr(unsafe.Pointer(&count)))); err != nil {
 		return err
 	}
-	if maxPages > 0 && int(count) > maxPages {
-		count = uint32(maxPages)
-	}
 
 	optsCls, err := hstring("Windows.Data.Pdf.PdfPageRenderOptions")
 	if err != nil {
@@ -264,19 +307,22 @@ func renderOnThread(data []byte, dpi float64, maxPages int, each func(image.Imag
 	}
 	defer pHStrDel.Call(optsCls)
 
-	for i := uint32(0); i < count; i++ {
-		img, err := renderPage(doc, i, dpi, optsCls)
-		if err != nil {
-			return fmt.Errorf("渲染第 %d 页失败：%w", i+1, err)
+	for _, p := range sel(int(count)) {
+		if p < 1 || p > int(count) {
+			continue
 		}
-		if err := each(img); err != nil {
+		img, err := renderPage(doc, uint32(p-1), dpi, optsCls)
+		if err != nil {
+			return fmt.Errorf("渲染第 %d 页失败：%w", p, err)
+		}
+		if err := each(p, img); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func renderPage(doc uintptr, index uint32, dpi float64, optsCls uintptr) (image.Image, error) {
+func renderPage(doc uintptr, index uint32, dpiFor dpiFunc, optsCls uintptr) (image.Image, error) {
 	var page uintptr
 	if err := hr(call(doc, pdfDocGetPage, uintptr(index), uintptr(unsafe.Pointer(&page)))); err != nil {
 		return nil, err
@@ -288,6 +334,7 @@ func renderPage(doc uintptr, index uint32, dpi float64, optsCls uintptr) (image.
 	if err := hr(call(page, pdfPageSize, uintptr(unsafe.Pointer(&size)))); err != nil {
 		return nil, err
 	}
+	dpi := dpiFor(float64(size.W)/96, float64(size.H)/96)
 	w := uint32(float64(size.W)*dpi/96 + 0.5)
 	h := uint32(float64(size.H)*dpi/96 + 0.5)
 	if w == 0 || h == 0 {

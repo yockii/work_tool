@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/yockii/work_tool/internal/printing"
 )
 
 // waitPreview 推进帧直到后台拼版完成。
@@ -31,7 +33,7 @@ func TestPageFlow(t *testing.T) {
 
 	p := newPage()
 	p.perPage, p.orient = 1, 0 // 每张 2 张、自动方向
-	p.printers = []Printer{{Name: "测试打印机", Default: true}}
+	p.printers = []printing.Printer{{Name: "测试打印机", Default: true}}
 	p.printerSel = "测试打印机（默认）"
 	const w, h = 880, 620
 	tt := ui.NewTester(p.View, w, h)

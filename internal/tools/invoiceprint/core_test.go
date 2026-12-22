@@ -175,14 +175,3 @@ func TestParsePrintArgs(t *testing.T) {
 		}
 	}
 }
-
-func TestParseLpstat(t *testing.T) {
-	out := []byte("printer HP_LaserJet is idle.  enabled since Mon 21 Dec\nprinter Office disabled since Mon 21 Dec -\n\treason unknown\nprinter EPSON now printing EPSON-12.\n")
-	ps := parseLpstat(out, "EPSON")
-	if len(ps) != 3 || ps[0].Name != "EPSON" || !ps[0].Default {
-		t.Fatalf("默认打印机应排第一: %+v", ps)
-	}
-	if ps[2].Name != "Office" || ps[2].Problem == "" || ps[1].Problem != "" {
-		t.Errorf("停用状态解析错误: %+v", ps)
-	}
-}

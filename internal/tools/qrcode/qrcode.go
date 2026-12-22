@@ -27,6 +27,7 @@ func init() {
 			Name:   "二维码",
 			Desc:   "文本生成二维码；从图片读取二维码内容（含发票码解析）",
 			Accent: ui.Hex("#14B8A6"),
+			Order:  40,
 			Icon:   iconQR,
 		},
 		NewPage: func() registry.Page { return newPage() },

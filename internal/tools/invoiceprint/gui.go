@@ -19,6 +19,7 @@ import (
 	"golang.org/x/image/draw"
 
 	"github.com/yockii/work_tool/internal/clipimg"
+	"github.com/yockii/work_tool/internal/printing"
 	"github.com/yockii/work_tool/internal/settings"
 	"github.com/yockii/work_tool/internal/tools/img2pdf"
 )
@@ -52,7 +53,7 @@ type page struct {
 	border  bool
 	margin  float64
 
-	printers    []Printer
+	printers    []printing.Printer
 	printerSel  string // 下拉框里选中的显示名
 	printerErr  string
 	copies      float64
@@ -189,12 +190,13 @@ func (p *page) countLabel() string {
 func (p *page) listColumn(c *ui.Context, t *ui.Theme, over bool) {
 	col := ui.Column(c.Key("list")).Width(300).Shrink(0).Gap(8)
 	if len(p.items) == 0 {
-		zone := ui.Column(c.Key("zone")).Grow(1).Padding(20).Gap(8).Radius(10).
-			Border(2, t.Border).Center()
-		if over {
-			zone.Border(2, t.Accent).Background(t.Surface)
-		}
 		col.Children(func() {
+			// 在 col 的子级里创建，才会成为它的子元素（否则成了与列表并排的兄弟元素）
+			zone := ui.Column(c.Key("zone")).Grow(1).Padding(20).Gap(8).Radius(10).
+				Border(2, t.Border).Center()
+			if over {
+				zone.Border(2, t.Accent).Background(t.Surface)
+			}
 			zone.Children(func() {
 				ui.Text(c, "把发票拖到这里").FontSize(14).Bold()
 				ui.Text(c, "或按 Ctrl+V 粘贴").FontSize(12).TextColor(t.TextMuted)
@@ -393,7 +395,7 @@ func (p *page) printerOptions() []string {
 	return out
 }
 
-func printerLabel(pr Printer) string {
+func printerLabel(pr printing.Printer) string {
 	if pr.Default {
 		return pr.Name + "（默认）"
 	}
@@ -401,13 +403,13 @@ func printerLabel(pr Printer) string {
 }
 
 // selected 返回下拉框当前选中的打印机。
-func (p *page) selected() (Printer, bool) {
+func (p *page) selected() (printing.Printer, bool) {
 	for _, pr := range p.printers {
 		if printerLabel(pr) == p.printerSel || pr.Name == p.printerSel {
 			return pr, true
 		}
 	}
-	return Printer{}, false
+	return printing.Printer{}, false
 }
 
 func (p *page) printerNote() string {
@@ -427,11 +429,11 @@ func (p *page) printerNote() string {
 
 // loadPrinters 在后台读取打印机列表（网络打印机多时较慢），并选中上次用的或默认的。
 func (p *page) loadPrinters() {
-	ps, err := Printers()
+	ps, err := printing.Printers()
 	p.later(func() {
 		p.printers = ps
 		if ps == nil {
-			p.printers = []Printer{}
+			p.printers = []printing.Printer{}
 		}
 		p.printerErr = ""
 		if err != nil {
@@ -456,7 +458,7 @@ func (p *page) openPrefs() {
 	if p.win != nil {
 		hwnd = p.win.NativeHandle()
 	}
-	dm, err := PrinterSettingsDialog(hwnd, pr.Name, p.devSettings)
+	dm, err := printing.PrinterSettingsDialog(hwnd, pr.Name, p.devSettings)
 	switch {
 	case err != nil:
 		p.status = err.Error()
@@ -536,7 +538,7 @@ func (p *page) makeThumb(it *item) {
 			it.bad = "无法读取这个 PDF"
 			return
 		}
-		if imgs, err := RenderPDF(it.path, 24, 1); err == nil && len(imgs) > 0 {
+		if imgs, err := printing.RenderPDF(it.path, 24, 1); err == nil && len(imgs) > 0 {
 			it.thumb = ui.NewBitmap(shrink(imgs[0], 160))
 		}
 		return
@@ -652,7 +654,7 @@ func (p *page) compose(sig string, inputs []Input, layout Layout) *preview {
 		return pv
 	}
 	pv.result = res
-	if imgs, err := RenderPDF(pv.pdf, 50, 0); err == nil {
+	if imgs, err := printing.RenderPDF(pv.pdf, 50, 0); err == nil {
 		for _, img := range imgs {
 			pv.sheets = append(pv.sheets, ui.NewBitmap(img))
 		}
@@ -669,7 +671,7 @@ func (p *page) print() {
 	p.busy = true
 	p.status = "正在发送到打印机…"
 	inputs, layout := p.inputs(), p.layout()
-	job := PrintJob{Printer: pr.Name, Copies: max(int(p.copies), 1), Title: p.jobTitle(), Settings: p.devSettings}
+	job := printing.Job{Printer: pr.Name, Copies: max(int(p.copies), 1), Title: p.jobTitle(), Settings: p.devSettings}
 	p.rememberChoices(pr.Name)
 	go func() {
 		res, err := ComposeAndPrint(context.Background(), inputs, layout, job)

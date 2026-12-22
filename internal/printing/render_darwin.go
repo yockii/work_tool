@@ -2,7 +2,7 @@
 
 // render_darwin.go 用系统自带的 CoreGraphics 渲染 PDF（经 purego 调用，不需要 cgo）；
 // 加载失败时退回 poppler。
-package invoiceprint
+package printing
 
 import (
 	"image"
@@ -74,38 +74,56 @@ func loadCG() bool {
 
 // RenderPDF 把 PDF 的页面渲染成图片（预览用；maxPages≤0 表示全部）。
 func RenderPDF(path string, dpi float64, maxPages int) ([]image.Image, error) {
-	if !loadCG() {
+	imgs, _, err := renderCG(path, dpi, 1, maxPages)
+	if err != nil || len(imgs) == 0 {
 		return renderPoppler(path, dpi, maxPages)
+	}
+	return imgs, nil
+}
+
+// RenderPage 渲染第 page 页（从 1 开始），并返回文档总页数。
+func RenderPage(path string, page int, dpi float64) (image.Image, int, error) {
+	imgs, n, err := renderCG(path, dpi, page, page)
+	if err != nil || len(imgs) == 0 {
+		return popplerPage(path, page, dpi)
+	}
+	return imgs[0], n, nil
+}
+
+// renderCG 用 CoreGraphics 渲染第 first 到 last 页（last≤0 到最后一页），并返回总页数。
+func renderCG(path string, dpi float64, first, last int) ([]image.Image, int, error) {
+	if !loadCG() {
+		return nil, 0, errNoRenderer
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if len(data) == 0 {
-		return nil, errNoRenderer
+		return nil, 0, errNoRenderer
 	}
 	cfData := cg.cfDataCreate(0, &data[0], len(data))
 	if cfData == 0 {
-		return renderPoppler(path, dpi, maxPages)
+		return nil, 0, errNoRenderer
 	}
 	defer cg.cfRelease(cfData)
 	prov := cg.providerWithData(cfData)
 	defer cg.providerRelease(prov)
 	doc := cg.docWithProvider(prov)
 	if doc == 0 {
-		return renderPoppler(path, dpi, maxPages)
+		return nil, 0, errNoRenderer
 	}
 	defer cg.docRelease(doc)
 	cs := cg.rgbSpace()
 	defer cg.spaceRelease(cs)
 
 	n := int(cg.docPageCount(doc))
-	if maxPages > 0 && n > maxPages {
-		n = maxPages
+	if last <= 0 || last > n {
+		last = n
 	}
 	scale := dpi / 72
 	var imgs []image.Image
-	for i := 1; i <= n; i++ {
+	for i := max(first, 1); i <= last; i++ {
 		page := cg.docPage(doc, uint(i))
 		if page == 0 {
 			continue
@@ -130,8 +148,5 @@ func RenderPDF(path string, dpi float64, maxPages int) ([]image.Image, error) {
 		cg.contextRelease(ctx)
 		imgs = append(imgs, img)
 	}
-	if len(imgs) == 0 {
-		return renderPoppler(path, dpi, maxPages)
-	}
-	return imgs, nil
+	return imgs, n, nil
 }

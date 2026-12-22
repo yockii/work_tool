@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/yockii/work_tool/internal/printing"
 	"github.com/yockii/work_tool/internal/registry"
 )
 
@@ -35,6 +36,7 @@ func init() {
 			Name:   "发票打印",
 			Desc:   "PDF 电子发票与发票照片混合，一张 A4 拼 1/2/4 张，直接打印或导出",
 			Accent: ui.Hex("#F97316"),
+			Order:  20,
 			Icon:   iconPrinter,
 		},
 		NewPage: func() registry.Page { return newPage() },
@@ -163,7 +165,7 @@ func runPrintCLI(args []string) error {
 		fmt.Printf("已导出 %s：%d 页发票 → %d 张 A4\n", o.out, res.Pages, res.Sheets)
 		return nil
 	}
-	res, err := ComposeAndPrint(ctx, o.inputs, o.layout, PrintJob{Printer: o.printer, Copies: o.copies})
+	res, err := ComposeAndPrint(ctx, o.inputs, o.layout, printing.Job{Printer: o.printer, Copies: o.copies})
 	if err != nil {
 		return err
 	}
@@ -173,7 +175,7 @@ func runPrintCLI(args []string) error {
 
 // runPrintersCLI 列出已安装的打印机。
 func runPrintersCLI([]string) error {
-	ps, err := Printers()
+	ps, err := printing.Printers()
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/yockii/work_tool/internal/printing"
 )
 
 // RegisterMCP 把本工具的 MCP tools 注册到 server。
@@ -123,7 +125,7 @@ func printHandler(ctx context.Context, req *mcp.CallToolRequest, in printInput) 
 		return nil, printOutput{}, err
 	}
 	copies := max(in.Copies, 1)
-	res, err := ComposeAndPrint(ctx, inputs, l, PrintJob{Printer: in.Printer, Copies: copies})
+	res, err := ComposeAndPrint(ctx, inputs, l, printing.Job{Printer: in.Printer, Copies: copies})
 	if err != nil {
 		return nil, printOutput{}, err
 	}
@@ -141,7 +143,7 @@ type printerOut struct {
 }
 
 func printersHandler(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, printersOutput, error) {
-	ps, err := Printers()
+	ps, err := printing.Printers()
 	if err != nil {
 		return nil, printersOutput{}, err
 	}

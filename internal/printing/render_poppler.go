@@ -1,6 +1,6 @@
 //go:build !windows
 
-package invoiceprint
+package printing
 
 import (
 	"errors"
@@ -17,6 +17,11 @@ import (
 // renderPoppler 用 poppler 的 pdftoppm 渲染（Linux 桌面多数自带；macOS 可经 Homebrew 安装）。
 // 没有它时返回 errNoRenderer：界面只是没有预览，打印与导出不受影响。
 func renderPoppler(path string, dpi float64, maxPages int) ([]image.Image, error) {
+	return renderPopplerRange(path, dpi, 1, maxPages)
+}
+
+// renderPopplerRange 渲染第 first 到 last 页（last≤0 到最后一页）。
+func renderPopplerRange(path string, dpi float64, first, last int) ([]image.Image, error) {
 	bin, err := exec.LookPath("pdftoppm")
 	if err != nil {
 		return nil, errNoRenderer
@@ -26,9 +31,9 @@ func renderPoppler(path string, dpi float64, maxPages int) ([]image.Image, error
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	args := []string{"-png", "-r", strconv.Itoa(int(dpi + 0.5))}
-	if maxPages > 0 {
-		args = append(args, "-l", strconv.Itoa(maxPages))
+	args := []string{"-png", "-r", strconv.Itoa(int(dpi + 0.5)), "-f", strconv.Itoa(max(first, 1))}
+	if last > 0 {
+		args = append(args, "-l", strconv.Itoa(last))
 	}
 	args = append(args, path, filepath.Join(tmp, "p"))
 	if out, err := exec.Command(bin, args...).CombinedOutput(); err != nil {
@@ -56,3 +61,13 @@ func renderPoppler(path string, dpi float64, maxPages int) ([]image.Image, error
 }
 
 var errNoRenderer = errors.New("此系统无法渲染 PDF 预览（可安装 poppler）")
+
+// popplerPage 用 poppler 渲染单页（pdfinfo 不可用时总页数为 0）。
+func popplerPage(path string, page int, dpi float64) (image.Image, int, error) {
+	imgs, err := renderPopplerRange(path, dpi, page, page)
+	if err != nil {
+		return nil, 0, err
+	}
+	n, _ := PageCount(path)
+	return imgs[0], n, nil
+}
