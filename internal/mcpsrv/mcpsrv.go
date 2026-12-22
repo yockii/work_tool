@@ -7,6 +7,7 @@ import (
 
 	"github.com/yockii/work_tool/internal/buildinfo"
 	"github.com/yockii/work_tool/internal/tools/img2pdf"
+	"github.com/yockii/work_tool/internal/tools/invoiceprint"
 	"github.com/yockii/work_tool/internal/tools/qrcode"
 )
 
@@ -21,6 +22,7 @@ func New() *mcp.Server {
 	// 各工具的 MCP 注册（新增工具在此追加一行）
 	img2pdf.RegisterMCP(server)
 	qrcode.RegisterMCP(server)
+	invoiceprint.RegisterMCP(server)
 
 	return server
 }

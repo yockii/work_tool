@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pdfcpu/pdfcpu/pkg/api"
@@ -110,32 +111,12 @@ func Convert(ctx context.Context, paths []string, out string, opts ConvertOption
 		if src == nil {
 			continue // 解码失败：回退原图，导出交给 pdfcpu
 		}
+		img, quad := ProcessImage(src, o)
 		if o.Rotation != 0 {
-			src = rotImage(src, o.Rotation)
-			b := src.Bounds()
-			reports[i].Width, reports[i].Height = b.Dx(), b.Dy()
-		}
-		var quad *([4]image.Point)
-		if o.Corners != nil {
-			quad = o.Corners // 旋转后坐标
-		} else if o.Rectify {
-			if q, ok := detectQuadFull(src); ok { // 在旋转后的图上检测
-				quad = &q
-			}
+			reports[i].Width, reports[i].Height = rotDims(reports[i].Width, reports[i].Height, o.Rotation)
 		}
 		reports[i].Quad = quad
 
-		img := src
-		if o.Rectify && quad != nil {
-			outW, outH := docscan.OutputSize(*quad)
-			img = docscan.Rectify(img, *quad, outW, outH)
-		}
-		if o.Enhance {
-			img = docscan.Enhance(img)
-		}
-		if o.Crop != nil {
-			img = cropFrac(img, *o.Crop)
-		}
 		f := filepath.Join(tmp, fmt.Sprintf("%04d-%s.png",
 			i+1, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))))
 		var b bytes.Buffer
@@ -156,6 +137,49 @@ func Convert(ctx context.Context, paths []string, out string, opts ConvertOption
 	}
 	return reports, out, nil
 }
+
+// ProcessImage 按单图选项处理一张已解码的图片：旋转 → 矫正 → 增强 → 裁剪。
+// 返回处理后的图与生效的四角（旋转后坐标；nil 表示没有矫正）。
+// 图片转 PDF 与发票打印共用这条管线。
+func ProcessImage(src image.Image, o ImageOptions) (image.Image, *[4]image.Point) {
+	if o.Rotation != 0 {
+		src = rotImage(src, o.Rotation)
+	}
+	var quad *[4]image.Point
+	if o.Corners != nil {
+		quad = o.Corners // 旋转后坐标
+	} else if o.Rectify {
+		if q, ok := detectQuadFull(src); ok { // 在旋转后的图上检测
+			quad = &q
+		}
+	}
+	img := src
+	if o.Rectify && quad != nil {
+		outW, outH := docscan.OutputSize(*quad)
+		img = docscan.Rectify(img, *quad, outW, outH)
+	}
+	if o.Enhance {
+		img = docscan.Enhance(img)
+	}
+	if o.Crop != nil {
+		img = cropFrac(img, *o.Crop)
+	}
+	return img, quad
+}
+
+// rotDims 返回旋转 90°×steps 后的宽高。
+func rotDims(w, h, steps int) (int, int) {
+	if ((steps%4)+4)%2 == 1 {
+		return h, w
+	}
+	return w, h
+}
+
+// DecodeImageFile 读取并解码图片文件。
+func DecodeImageFile(path string) (image.Image, error) { return decodeImageFile(path) }
+
+// SupportedImageExts 返回支持的图片扩展名（小写、含点）。
+func SupportedImageExts() []string { return slices.Clone(supportedExts) }
 
 // Inspect 检查每张图片：尺寸与自动检测的纸张四角（不产生任何文件）。
 func Inspect(paths []string) ([]ImageReport, error) {

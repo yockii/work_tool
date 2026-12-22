@@ -34,6 +34,12 @@ type Config struct {
 	Accent     string `json:"accent"`
 	// Transparency 是半透明材质的透明度百分比；0 为默认（50）。
 	Transparency int `json:"transparency"`
+	// 发票打印：上次用的打印机、每张纸张数（0=默认 2）、纸张方向（0 自动 1 纵向 2 横向）、
+	// 是否不画裁切框线
+	InvoicePrinter  string `json:"invoice_printer"`
+	InvoicePerPage  int    `json:"invoice_per_page"`
+	InvoiceOrient   int    `json:"invoice_orient"`
+	InvoiceNoBorder bool   `json:"invoice_no_border"`
 }
 
 // Defaults 返回默认设置。
