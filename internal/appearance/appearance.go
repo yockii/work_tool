@@ -56,7 +56,17 @@ type Options struct {
 	Mode     string // ModeSystem / ModeLight / ModeDark；空为深色
 	Material string // MaterialNone / MaterialMica / MaterialAcrylic；空为不透明
 	Accent   string // 预设 ID、AccentSystem 或 "#RRGGBB"；空为默认
+	// Transparency 是半透明材质下的透明度百分比（MinTransparency..MaxTransparency），
+	// 越大透出的背景越多；0 为默认。
+	Transparency int
 }
+
+// 透明度范围与默认值（百分比）。上限留一点遮罩，保证文字始终可读。
+const (
+	MinTransparency     = 10
+	MaxTransparency     = 90
+	DefaultTransparency = 50
+)
 
 // Normalized 返回补齐默认值后的设置。
 func (o Options) Normalized() Options {
@@ -73,6 +83,10 @@ func (o Options) Normalized() Options {
 	if o.Accent == "" {
 		o.Accent = Accents[0].ID
 	}
+	if o.Transparency == 0 {
+		o.Transparency = DefaultTransparency
+	}
+	o.Transparency = min(max(o.Transparency, MinTransparency), MaxTransparency)
 	return o
 }
 
@@ -170,13 +184,14 @@ func Apply(c *ui.Context) *ui.Theme {
 		dark:        isDark(o.Mode),
 		translucent: c.Vibrancy() && !prefs.ReduceTransparency,
 		material:    o.Material,
+		tr:          o.Transparency,
 		accent:      ResolveAccent(o.Accent, prefs.Accent),
 		contrast:    prefs.HighContrast,
 	}
 	mu.Lock()
 	t := cache[k]
 	if t == nil {
-		t = Build(k.dark, k.translucent, k.material, k.accent)
+		t = BuildWith(k.dark, k.translucent, k.material, k.tr, k.accent)
 		if k.contrast {
 			t.Border = t.TextMuted
 		}
@@ -198,6 +213,7 @@ func ApplyLocal(c *ui.Context) *ui.Theme {
 type themeKey struct {
 	dark, translucent bool
 	material          string
+	tr                int
 	accent            ui.Color
 	contrast          bool
 }
@@ -244,27 +260,33 @@ var (
 		ui.Hex("#E1E5EB"), ui.Hex("#1D2330"), ui.Hex("#636B78")}
 )
 
-// glass 返回半透明配色：底色压一层让文字可读，表面用白色薄层区分层级。
-func glass(dark bool, material string) palette {
+// glass 返回半透明配色：底色压一层遮罩让文字可读，表面用白色薄层区分层级。
+// tr 是透明度（0..1）：越大遮罩越薄、透出的背景越多。亚克力透出后面窗口的
+// 内容，比只按壁纸着色的云母多压一些遮罩。
+func glass(dark bool, material string, tr float32) palette {
 	white, black := ui.Hex("#FFFFFF"), ui.Hex("#000000")
+	extra := float32(0)
+	if material == MaterialAcrylic {
+		extra = 0.1
+	}
 	if dark {
-		bgA := float32(0.42) // 云母本身已按壁纸着色，压得轻些
-		if material == MaterialAcrylic {
-			bgA = 0.55 // 亚克力透出后面窗口的内容，需要更多遮罩保证可读
-		}
+		bgA := min(0.95, 0.88-0.9*tr+extra) // 默认 50%：云母 0.43，亚克力 0.53
 		return palette{ui.Hex("#121419").Alpha(bgA), white.Alpha(0.06), white.Alpha(0.10), white.Alpha(0.14),
 			white.Alpha(0.11), ui.Hex("#F2F4F8"), ui.Hex("#AEB4C0")}
 	}
-	bgA := float32(0.35)
-	if material == MaterialAcrylic {
-		bgA = 0.5
-	}
-	return palette{ui.Hex("#F7F8FA").Alpha(bgA), white.Alpha(0.62), white.Alpha(0.85), black.Alpha(0.05),
+	bgA := min(0.95, 0.8-0.9*tr+extra) // 默认 50%：云母 0.35，亚克力 0.45
+	surfA := 0.9 - 0.55*tr             // 卡片也随之变透
+	return palette{ui.Hex("#F7F8FA").Alpha(max(bgA, 0.02)), white.Alpha(surfA), white.Alpha(min(1, surfA+0.2)), black.Alpha(0.05),
 		black.Alpha(0.09), ui.Hex("#161B26"), ui.Hex("#545D6B")}
 }
 
-// Build 生成主题（导出供测试与效果图渲染使用）。
+// Build 生成默认透明度的主题（导出供测试与效果图渲染使用）。
 func Build(dark, translucent bool, material string, accent ui.Color) *ui.Theme {
+	return BuildWith(dark, translucent, material, DefaultTransparency, accent)
+}
+
+// BuildWith 按透明度百分比生成主题。
+func BuildWith(dark, translucent bool, material string, transparency int, accent ui.Color) *ui.Theme {
 	var t *ui.Theme
 	var p palette
 	if dark {
@@ -273,7 +295,7 @@ func Build(dark, translucent bool, material string, accent ui.Color) *ui.Theme {
 		t, p = ui.LightTheme(), lightSolid
 	}
 	if translucent {
-		p = glass(dark, material)
+		p = glass(dark, material, float32(transparency)/100)
 	}
 	t = t.WithAccent(accent)
 	t.Background = p.bg

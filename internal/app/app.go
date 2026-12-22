@@ -90,7 +90,8 @@ func New() *App {
 
 // appearanceOptions 是设置中的外观选项。
 func (a *App) appearanceOptions() appearance.Options {
-	return appearance.Options{Mode: a.cfg.Appearance, Material: a.cfg.Material, Accent: a.cfg.Accent}
+	return appearance.Options{Mode: a.cfg.Appearance, Material: a.cfg.Material, Accent: a.cfg.Accent,
+		Transparency: a.cfg.Transparency}
 }
 
 // SetIcon 设置应用图标（PNG），创建窗口时设置任务栏图标。

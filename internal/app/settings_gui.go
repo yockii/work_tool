@@ -105,6 +105,15 @@ func (sw *settingsWindow) appearanceSection(c *ui.Context, t *ui.Theme) {
 				next.Material = materialValues[i]
 			}
 		})
+		field(c, t, "透明度", "", func() {
+			v := float64(o.Transparency)
+			sl := ui.Slider(c.Key("transparency"), &v, appearance.MinTransparency, appearance.MaxTransparency).
+				Width(180).Disabled(o.Material == appearance.MaterialNone)
+			ui.Textf(c, "%d%%", int(v+0.5)).FontSize(12).TextColor(t.TextMuted).Width(34)
+			if sl.Changed() {
+				next.Transparency = int(v + 0.5)
+			}
+		})
 		field(c, t, "强调色", "", func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				for _, a := range appearance.Accents {
@@ -132,6 +141,7 @@ func (sw *settingsWindow) appearanceSection(c *ui.Context, t *ui.Theme) {
 	})
 	if next != o {
 		sw.app.cfg.Appearance, sw.app.cfg.Material, sw.app.cfg.Accent = next.Mode, next.Material, next.Accent
+		sw.app.cfg.Transparency = next.Transparency
 		_ = settings.Save(sw.app.cfg)
 		appearance.Set(next)
 		if b := sw.app.ball; b != nil {

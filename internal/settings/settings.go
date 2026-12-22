@@ -32,6 +32,8 @@ type Config struct {
 	Appearance string `json:"appearance"`
 	Material   string `json:"material"`
 	Accent     string `json:"accent"`
+	// Transparency 是半透明材质的透明度百分比；0 为默认（50）。
+	Transparency int `json:"transparency"`
 }
 
 // Defaults 返回默认设置。

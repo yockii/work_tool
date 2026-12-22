@@ -55,3 +55,23 @@ func TestBuildTranslucency(t *testing.T) {
 		}
 	}
 }
+
+// 透明度越大，半透明底色越透；老设置（0）取默认，越界值被夹住。
+func TestTransparency(t *testing.T) {
+	if o := (Options{}).Normalized(); o.Transparency != DefaultTransparency {
+		t.Fatalf("default = %d", o.Transparency)
+	}
+	if o := (Options{Transparency: 999}).Normalized(); o.Transparency != MaxTransparency {
+		t.Fatalf("clamp = %d", o.Transparency)
+	}
+	a := Accents[0].Color
+	for _, dark := range []bool{true, false} {
+		for _, m := range []string{MaterialMica, MaterialAcrylic} {
+			lo := BuildWith(dark, true, m, MinTransparency, a).Background.A
+			hi := BuildWith(dark, true, m, MaxTransparency, a).Background.A
+			if hi >= lo || hi == 0 {
+				t.Fatalf("dark=%v %s: alpha at 10%%=%d 90%%=%d", dark, m, lo, hi)
+			}
+		}
+	}
+}
