@@ -7,7 +7,8 @@ import (
 )
 
 // Enhance 平场校正式扫描增强：大半径模糊估计背景亮度，把背景压到白，
-// 文字等深色内容保持对比（拍照发灰、灯光偏黄的文档观感显著改善）。
+// 文字等深色内容保持对比（拍照发灰、灯光偏黄的文档观感显著改善）；
+// 再把接近纸色的浅灰推到白，压掉扫描件背面透过来的字（有色内容不动）。
 func Enhance(src image.Image) *image.RGBA {
 	rgba := toRGBA(src)
 	b := rgba.Bounds()
@@ -27,7 +28,45 @@ func Enhance(src image.Image) *image.RGBA {
 			rgba.Pix[i*4+c] = uint8(v + 0.5)
 		}
 	}
+	liftShowThrough(rgba.Pix)
 	return rgba
+}
+
+// 透字压白的亮度区间：平场校正后纸面≈245，背面透过来的字通常是纸面的
+// 80%–93%（≈195–228），正面文字远低于 showLo。
+const (
+	showLo = 165.0 // 低于它的不动（正面文字）
+	showHi = 215.0 // 高于它的直接压成白
+	// 色度（max-min）低于 grayChroma 视为灰（透字是灰的）；超过 colorChroma
+	// 视为有色内容（红章、蓝色表格线），保持原样；之间渐变过渡
+	grayChroma  = 24.0
+	colorChroma = 48.0
+)
+
+// liftShowThrough 把接近纸色的浅灰（背面透字、纸纹、阴影残留）推到白，
+// 有色内容不动：亮度在 [showLo, showHi] 之间平滑过渡，避免出现硬边。
+func liftShowThrough(pix []uint8) {
+	for i := 0; i+3 < len(pix); i += 4 {
+		r, g, b := float64(pix[i]), float64(pix[i+1]), float64(pix[i+2])
+		hi, lo := max(r, g, b), min(r, g, b)
+		chroma := hi - lo
+		if chroma >= colorChroma {
+			continue
+		}
+		l := 0.299*r + 0.587*g + 0.114*b
+		if l <= showLo {
+			continue
+		}
+		t := math.Min(1, (l-showLo)/(showHi-showLo))
+		k := t * t * (3 - 2*t) // smoothstep
+		if chroma > grayChroma {
+			k *= 1 - (chroma-grayChroma)/(colorChroma-grayChroma)
+		}
+		for c := 0; c < 3; c++ {
+			v := float64(pix[i+c])
+			pix[i+c] = uint8(v + (255-v)*k + 0.5)
+		}
+	}
 }
 
 // blurChannel 单通道盒式模糊（水平+垂直滚动和，重复两遍近似高斯）。

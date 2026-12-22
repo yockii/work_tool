@@ -65,6 +65,8 @@ type page struct {
 	pending   []func() // 构建期间攒下的状态变更，下一帧构建前统一执行
 	exporting bool
 	status    string
+	// enhanceAll 是「全部压白」：勾选时列表里与之后加入的图片都开启扫描增强
+	enhanceAll bool
 
 	previews map[int]*imageEditor // 已打开的大图预览/四角编辑窗口（按条目 id 去重）
 }
@@ -120,7 +122,12 @@ func (p *page) View(c *ui.Context) {
 				})
 			}
 			ui.Textf(c, "共 %d 张", len(p.items)).TextColor(t.TextMuted)
-			ui.Text(c, "矫正/增强在单张图片的编辑窗口里按需开启").FontSize(12).TextColor(t.TextMuted)
+			if ui.Checkbox(c.Key("enhall"), &p.enhanceAll, "全部压白").
+				Tooltip("扫描件背景压白，并去掉背面透过来的字；单张也可在编辑窗口里开关").
+				Changed() {
+				p.later(p.applyEnhanceAll)
+			}
+			ui.Text(c, "拍照矫正在单张图片的编辑窗口里按需开启").FontSize(12).TextColor(t.TextMuted)
 		})
 		p.dropZone(c)
 		if len(p.items) > 0 {
@@ -273,6 +280,9 @@ func (p *page) addFiles(paths []string) {
 	if len(fresh) == 0 {
 		return
 	}
+	for _, it := range fresh {
+		it.enhance = p.enhanceAll
+	}
 	p.items = append(p.items, fresh...)
 	p.status = ""
 	for _, it := range fresh {
@@ -349,6 +359,22 @@ func (p *page) smallQuad(it *item) [4]image.Point {
 		sq[i].Y = int(float64(sq[i].Y) * sy)
 	}
 	return sq
+}
+
+// applyEnhanceAll 把「全部压白」同步到每张图片并重建预览。
+func (p *page) applyEnhanceAll() {
+	for _, it := range p.items {
+		if it.enhance == p.enhanceAll {
+			continue
+		}
+		it.enhance = p.enhanceAll
+		go func() {
+			p.rebuildThumb(it)
+			if p.win != nil {
+				p.win.Invalidate()
+			}
+		}()
+	}
 }
 
 // move 把第 from 项移动到第 to 项的位置。
