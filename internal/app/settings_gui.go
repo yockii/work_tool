@@ -34,6 +34,7 @@ func intervalToIndex(h int) int {
 
 // view 构建设置窗口（自绘标题栏 + 更新间隔 + 缩托盘 + 立即检查 + 版本号）。
 func (sw *settingsWindow) view(c *ui.Context) {
+	c.SetTheme(theme)
 	t := c.Theme()
 	ui.Column(c).Fill().Children(func() {
 		ui.Row(c).Height(40).Padding(0, 6, 0, 12).Gap(6).Children(func() {
@@ -52,14 +53,14 @@ func (sw *settingsWindow) view(c *ui.Context) {
 		ui.Column(c).Fill().Padding(20).Gap(16).Children(func() {
 			// 自动更新检测间隔（变更即保存并即时生效：调度循环按当前间隔门控）
 			prevInterval := sw.interval
+			// 关闭缩托盘（变更即保存并即时生效：OnClose 按当前设置判断）
+			prevTray := sw.closeTray
 			ui.Column(c).Gap(6).Children(func() {
 				ui.Text(c, "自动更新检测间隔").FontSize(13).Bold()
 				ui.Select(c.Key("interval"), &sw.interval, intervalOptions)
 				ui.Text(c, "常驻不关的应用也会按此间隔周期检查；「关闭」后仍可在托盘或此处手动检查").
 					FontSize(11).TextColor(t.TextMuted).Wrap()
 			})
-			// 关闭缩托盘（变更即保存并即时生效：OnClose 按当前设置判断）
-			prevTray := sw.closeTray
 			ui.Checkbox(c.Key("closetray"), &sw.closeTray, "关闭主窗口时最小化到任务栏")
 			if sw.interval != prevInterval || sw.closeTray != prevTray {
 				sw.saveSettings()

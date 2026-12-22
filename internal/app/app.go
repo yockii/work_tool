@@ -3,9 +3,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"time"
@@ -43,17 +46,37 @@ var (
 	iconPinOn = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`))
 	iconMin   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>`))
 	iconClose = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`))
+	iconGear  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.24a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.24a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.24a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.24a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`))
 )
+
+// theme 是全局暗色主题：深炭底、克制描边、蓝色点缀（科技感），
+// 主窗口/工具窗口/设置窗口共用，保证观感一致。以 DarkTheme 为底只调表面色。
+var theme = func() *ui.Theme {
+	t := ui.DarkTheme()
+	t.Background = ui.Hex("#17181C")
+	t.Surface = ui.Hex("#1F2228")
+	t.SurfaceHover = ui.Hex("#272B33")
+	t.Border = ui.Hex("#2E333D")
+	t.Text = ui.Hex("#EAEDF2")
+	t.TextMuted = ui.Hex("#969EAB")
+	t.Accent = ui.Hex("#4C8DFF")
+	t.Radius = 8
+	return t
+}()
 
 // App 是整个应用：主窗口启动器 + 已打开的工具窗口。
 type App struct {
 	launcher    *mygo.Window
-	icon        []byte
+	icon        []byte                  // 任务栏图标 PNG
+	brandBmp    *ui.Bitmap              // 标题栏品牌图标（首次构建时创建）
+	brandImg    image.Image             // 解码后的图标位图源
+	chips       map[ui.Color]*ui.Bitmap // 工具卡片图标渐变底座缓存（按点缀色）
 	tools       map[string]*toolWindow
 	tray        *mygo.Tray
 	cfg         settings.Config
 	quitting    bool            // 用户从托盘明确退出；此时放行窗口关闭
 	settingsWin *settingsWindow // 设置窗口；nil 未打开
+	pending     []func()        // 构建期攒下的操作（开窗等），下一帧 View 开头执行
 
 	updating bool         // 正在检查或安装
 	update   *mygo.Update // 发现的新版本；nil 表示没有
@@ -77,7 +100,15 @@ func New() *App {
 }
 
 // SetIcon 设置应用图标（PNG），创建窗口时设置任务栏图标。
-func (a *App) SetIcon(icon []byte) { a.icon = icon }
+func (a *App) SetIcon(icon []byte) {
+	a.icon = icon
+	if img, err := png.Decode(bytes.NewReader(icon)); err == nil {
+		a.brandImg = img // 标题栏品牌图标源
+	}
+}
+
+// later 把开窗等操作排到下一帧 View 开头执行（构建期直接开窗不安全）。
+func (a *App) later(fn func()) { a.pending = append(a.pending, fn) }
 
 // SetLauncher 由 main 在创建主窗口后调用。
 func (a *App) SetLauncher(w *mygo.Window) {
@@ -106,7 +137,11 @@ func (a *App) createTray() {
 	_ = tray.SetIcon(a.icon, false)
 	tray.SetToolTip(buildinfo.Name)
 	_ = tray.OnClick(func() { a.showLauncher() })
+	tray.SetMenu(mygo.NewMenu(a.menuItems()))
+}
 
+// menuItems 托盘共用的菜单项：主窗口、各工具、检查更新、设置、退出。
+func (a *App) menuItems() []*mygo.MenuItem {
 	items := []*mygo.MenuItem{
 		{ID: "open", Label: "主窗口", Click: func(*mygo.MenuItem, *mygo.Window) { a.showLauncher() }},
 		mygo.Separator(),
@@ -119,14 +154,13 @@ func (a *App) createTray() {
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.Open(tool) },
 		})
 	}
-	items = append(items,
+	return append(items,
 		mygo.Separator(),
 		&mygo.MenuItem{ID: "check", Label: "检查更新", Click: func(*mygo.MenuItem, *mygo.Window) { a.checkNow() }},
 		&mygo.MenuItem{ID: "settings", Label: "设置", Click: func(*mygo.MenuItem, *mygo.Window) { a.openSettings() }},
 		mygo.Separator(),
 		&mygo.MenuItem{ID: "quit", Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
 	)
-	tray.SetMenu(mygo.NewMenu(items))
 }
 
 // showLauncher 显示并聚焦主窗口。
@@ -279,6 +313,11 @@ func (a *App) Open(t registry.Tool) {
 		tw.win.Focus()
 		return
 	}
+	a.createTool(t)
+}
+
+// createTool 创建工具窗口（页面注入窗口引用，关闭时清理）。
+func (a *App) createTool(t registry.Tool) *toolWindow {
 	tw := &toolWindow{tool: t, page: t.NewPage()}
 	tw.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:     t.Name, // 任务栏标题
@@ -294,33 +333,74 @@ func (a *App) Open(t registry.Tool) {
 	tw.page.SetWindow(tw.win)
 	a.tools[t.ID] = tw
 	tw.win.OnClosed(func() { delete(a.tools, t.ID) })
+	return tw
 }
 
-// View 构建主窗口（启动器）界面：工具入口卡片网格。
+// View 构建主窗口（启动器）：自绘标题栏（品牌 + 设置/最小化/关闭）
+// + 工具入口卡片网格，全局暗色主题。
 func (a *App) View(c *ui.Context) {
+	c.SetTheme(theme)
+	// 排队的操作（如从设置按钮打开设置窗口）
+	if ops := a.pending; len(ops) > 0 {
+		a.pending = nil
+		for _, fn := range ops {
+			fn()
+		}
+	}
 	t := c.Theme()
-	ui.Column(c).Fill().Padding(28).Gap(18).Children(func() {
-		ui.Column(c).Gap(4).Children(func() {
-			ui.Text(c, "办公小工具箱").FontSize(24).Bold()
-			ui.Text(c, "点击卡片打开独立工具窗口").FontSize(13).TextColor(t.TextMuted)
-		})
-		ui.Grid(c).Grow(1).Columns(4).Gap(14).Children(func() {
-			for _, tool := range registry.All() {
-				card := ui.Column(c.Key(tool.ID)).Height(140).Padding(12).Gap(10).
-					Radius(10).Border(1, t.Border).Background(t.Surface).Center()
-				if card.Hovered() {
-					card.Border(1, t.Accent)
-				}
-				if card.Clicked() {
-					a.Open(tool)
-				}
-				card.Children(func() {
-					ui.Icon(c, tool.Icon).Width(42).Height(42)
-					ui.Text(c, tool.Name).FontSize(13)
-				})
+	if a.brandBmp == nil && a.brandImg != nil {
+		a.brandBmp = ui.NewBitmap(a.brandImg)
+	}
+	ui.Column(c).Fill().Children(func() {
+		// 标题栏：品牌 + 拖动区 + 窗口按钮
+		ui.Row(c).Height(44).Padding(0, 8, 0, 14).Gap(8).Children(func() {
+			if a.brandBmp != nil {
+				ui.Image(c, a.brandBmp).Width(18).Height(18)
 			}
+			ui.Text(c, buildinfo.Name).FontSize(13).Bold().DragWindow()
+			ui.Text(c, "").Grow(1).DragWindow()
+			iconBtn(c, "settings", func() { ui.Icon(c, iconGear) },
+				func() { a.later(a.openSettings) })
+			iconBtn(c, "min", func() { ui.Icon(c, iconMin) },
+				func() { a.launcher.Minimize() })
+			iconBtn(c, "close", func() { ui.Icon(c, iconClose) },
+				func() { a.launcher.Close() })
 		})
-		a.updateRow(c)
+		ui.Row(c).Height(1).Background(t.Border)
+
+		ui.Column(c).Grow(1).Padding(26, 28, 18, 28).Gap(14).Children(func() {
+			ui.Column(c).Gap(2).Children(func() {
+				ui.Text(c, "工具箱").FontSize(22).Bold()
+				ui.Text(c, "点击卡片打开独立工具窗口").FontSize(12).TextColor(t.TextMuted)
+			})
+			ui.Grid(c).Grow(1).Columns(4).Gap(14).Children(func() {
+				for _, tool := range registry.All() {
+					tool := tool
+					card := ui.Column(c.Key(tool.ID)).Height(150).Padding(16).Gap(12).
+						Radius(12).Border(1, t.Border).Background(t.Surface)
+					if card.Hovered() {
+						card.Border(1, tool.Accent).Background(t.SurfaceHover)
+					}
+					if card.Clicked() {
+						a.Open(tool)
+					}
+					card.Children(func() {
+						chip := ui.Column(c.Key(tool.ID + "-chip")).Width(44).Height(44).Shrink(0)
+						chip.Children(func() {
+							ui.Image(c, a.chipBmp(tool.Accent)).Width(44).Height(44)
+							ui.Box(c).Absolute().Left(10).Top(10).Size(24, 24).Shrink(0).
+								TextColor(ui.Hex("#FFFFFF")).Children(func() {
+								ui.Icon(c, tool.Icon).Width(24).Height(24)
+							})
+						})
+						ui.Text(c, tool.Name).FontSize(14).Bold()
+						ui.Text(c, tool.Desc).FontSize(11).TextColor(t.TextMuted).
+							Wrap().Grow(1)
+					})
+				}
+			})
+			a.updateRow(c)
+		})
 	})
 }
 
@@ -347,8 +427,26 @@ func (a *App) updateRow(c *ui.Context) {
 	})
 }
 
+// iconBtn 是标题栏用的扁平图标按钮：无底色，悬停时浮现；
+// 关闭键悬停红底白字，与系统标题栏一致。
+func iconBtn(c *ui.Context, key string, icon func(), onClick func()) {
+	btn := ui.Column(c.Key(key)).Width(36).Height(28).Radius(6).Center()
+	if btn.Hovered() {
+		if key == "close" {
+			btn.Background(ui.Hex("#C42B1C")).TextColor(ui.Hex("#FFFFFF"))
+		} else {
+			btn.Background(c.Theme().SurfaceHover)
+		}
+	}
+	btn.Children(icon)
+	if btn.Clicked() {
+		onClick()
+	}
+}
+
 // view 构建工具窗口：自绘标题栏（工具名 + 置顶/最小化/关闭）+ 工具界面。
 func (tw *toolWindow) view(c *ui.Context) {
+	c.SetTheme(theme)
 	t := c.Theme()
 	ui.Column(c).Fill().Children(func() {
 		// 注意：这里不能用 Fill()（那是占满父容器整个 content box，双轴），
@@ -357,7 +455,7 @@ func (tw *toolWindow) view(c *ui.Context) {
 			// 工具名和空白区都可拖动窗口（双击最大化由框架处理）
 			ui.Text(c, tw.tool.Name).FontSize(13).Bold().DragWindow()
 			ui.Text(c, "").Grow(1).DragWindow()
-			tw.iconBtn(c, "pin", func() {
+			iconBtn(c, "pin", func() {
 				if tw.pinned {
 					ui.Icon(c, iconPinOn)
 				} else {
@@ -367,8 +465,8 @@ func (tw *toolWindow) view(c *ui.Context) {
 				tw.pinned = !tw.pinned
 				tw.win.SetAlwaysOnTop(tw.pinned)
 			})
-			tw.iconBtn(c, "min", func() { ui.Icon(c, iconMin) }, func() { tw.win.Minimize() })
-			tw.iconBtn(c, "close", func() { ui.Icon(c, iconClose) }, func() { tw.win.Close() })
+			iconBtn(c, "min", func() { ui.Icon(c, iconMin) }, func() { tw.win.Minimize() })
+			iconBtn(c, "close", func() { ui.Icon(c, iconClose) }, func() { tw.win.Close() })
 		})
 		ui.Row(c).Height(1).Background(t.Border) // 标题栏底部分隔线
 		// Grow(1) 让页面占标题栏以下的剩余高度；页面根部用 Fill() 填满它
@@ -376,16 +474,4 @@ func (tw *toolWindow) view(c *ui.Context) {
 			tw.page.View(c)
 		})
 	})
-}
-
-// iconBtn 是标题栏用的扁平图标按钮：无底色，悬停时浮现，与系统标题栏观感一致。
-func (tw *toolWindow) iconBtn(c *ui.Context, key string, icon func(), onClick func()) {
-	btn := ui.Column(c.Key(key)).Width(36).Height(28).Radius(6).Center()
-	if btn.Hovered() {
-		btn.Background(c.Theme().Surface)
-	}
-	btn.Children(icon)
-	if btn.Clicked() {
-		onClick()
-	}
 }

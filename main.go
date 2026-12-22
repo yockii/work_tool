@@ -46,7 +46,7 @@ func main() {
 		return
 	}
 
-	// 无参数：启动图形界面
+	// 无参数：启动图形界面（主窗口为工具启动器）
 	mygo.App.WhenReady(func() {
 		a := app.New()
 		a.SetIcon(iconPNG)
@@ -57,6 +57,7 @@ func main() {
 			MinWidth:  760,
 			MinHeight: 520,
 			StateKey:  "main", // 记住窗口位置与大小
+			Frameless: true,   // 自绘标题栏（品牌 + 设置/最小化/关闭）
 			Content:   ui.View(a.View),
 		})
 		a.SetLauncher(w)

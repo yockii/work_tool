@@ -14,10 +14,11 @@ import (
 
 // Meta 是工具在主界面入口卡片上展示的信息。
 type Meta struct {
-	ID   string  // 唯一标识，同时用作界面元素 Key、skills 子目录名
-	Name string  // 名称
-	Desc string  // 一句话说明
-	Icon *ui.SVG // 入口图标（SVG，随文本颜色渲染，避免字形缺失）
+	ID     string   // 唯一标识，同时用作界面元素 Key、skills 子目录名
+	Name   string   // 名称
+	Desc   string   // 一句话说明
+	Icon   *ui.SVG  // 入口图标（SVG，随文本颜色渲染，避免字形缺失）
+	Accent ui.Color // 卡片点缀色（图标底座/悬停描边）
 }
 
 // Page 是一个工具的独立界面。
@@ -26,6 +27,14 @@ type Page interface {
 	View(c *ui.Context)
 	// SetWindow 在工具窗口创建后注入窗口引用，供后台任务刷新界面。
 	SetWindow(w *mygo.Window)
+}
+
+// FileReceiver 是工具页面可选实现的能力：接收外部注入的文件路径。
+// 浮球拖放联动（拖图片落到工具卡片上直接打开并导入）等入口走它。
+type FileReceiver interface {
+	// OpenFiles 把文件路径交给工具页处理（等价于用户在界面里添加这些文件）。
+	// 在窗口创建后调用；工具自行决定如何解释这些文件。
+	OpenFiles(paths []string)
 }
 
 // CLICommand 是工具暴露给 exe 子命令分发的命令（与 GUI/MCP 同一管线）。
