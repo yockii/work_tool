@@ -63,7 +63,9 @@ type App struct {
 	quitting    bool            // 用户从托盘明确退出；此时放行窗口关闭
 	settingsWin *settingsWindow // 设置窗口；nil 未打开
 	ball        *floatBall      // 桌面悬浮球；nil 未显示
-	pending     []func()        // 构建期攒下的操作（开窗等），下一帧 View 开头执行
+	// agentCopiedAt 是上次复制 Agent 接入说明的时间（显示「已复制」提示）
+	agentCopiedAt time.Time
+	pending       []func() // 构建期攒下的操作（开窗等），下一帧 View 开头执行
 
 	updating bool         // 正在检查或安装
 	update   *mygo.Update // 发现的新版本；nil 表示没有
@@ -407,10 +409,10 @@ func (a *App) View(c *ui.Context) {
 	})
 }
 
-// updateRow 是主界面底部的更新入口：检查/安装按钮、状态与当前版本号。
+// updateRow 是主界面底部：更新入口（检查/安装、状态）、复制 Agent 接入说明、当前版本号。
 func (a *App) updateRow(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Gap(10).Children(func() {
+	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 		if mygo.Updater.Enabled() {
 			label := "检查更新"
 			switch {
@@ -425,6 +427,20 @@ func (a *App) updateRow(c *ui.Context) {
 				a.onUpdateClicked()
 			}
 			ui.Text(c, a.progress).FontSize(12).TextColor(t.TextMuted).Wrap().Grow(1)
+		} else {
+			ui.Box(c).Grow(1)
+		}
+		if a.agentCopied() {
+			ui.Text(c, "已复制，粘贴给 Claude Code 等 AI Agent 即可接入").FontSize(12).TextColor(t.Accent)
+		}
+		label := "复制给 Agent"
+		if a.agentCopied() {
+			label = "已复制 ✓"
+		}
+		if ui.Button(c.Key("agent"), label).
+			Tooltip("复制带本机安装目录的接入说明（MCP 服务端、工具说明、命令行），粘贴给 AI Agent 即可接入").
+			Clicked() {
+			a.copyAgentPrompt()
 		}
 		ui.Textf(c, "v%s", mygo.App.Version()).FontSize(12).TextColor(t.TextMuted)
 	})
