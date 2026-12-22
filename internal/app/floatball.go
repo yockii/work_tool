@@ -281,7 +281,7 @@ func (fb *floatBall) savePosition() {
 	a := fb.app
 	a.cfg.FloatBallX, a.cfg.FloatBallY = fb.win.Position()
 	a.cfg.FloatBallPlaced = true
-	_ = settings.Save(a.cfg)
+	_ = settings.SaveApp(a.cfg)
 }
 
 // openPanel 在球旁弹出工具面板（空间不够时 mygo 自动翻到另一侧）。

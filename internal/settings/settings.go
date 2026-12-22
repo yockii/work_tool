@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -34,6 +35,13 @@ type Config struct {
 	Accent     string `json:"accent"`
 	// Transparency 是半透明材质的透明度百分比；0 为默认（50）。
 	Transparency int `json:"transparency"`
+
+	ToolConfig // 各工具自己记住的选择（JSON 里与上面的字段平铺）
+}
+
+// ToolConfig 是各工具记住的选择，由工具用 Update 保存；应用本身的设置用 SaveApp 保存，
+// 不会覆盖这一部分。
+type ToolConfig struct {
 	// 发票打印：上次用的打印机、每张纸张数（0=默认 2）、纸张方向（0 自动 1 纵向 2 横向）、
 	// 是否不画裁切框线
 	InvoicePrinter  string `json:"invoice_printer"`
@@ -62,8 +70,34 @@ func Path() (string, error) {
 	return filepath.Join(base, "work_tool", "settings.json"), nil
 }
 
+var mu sync.Mutex // 读写设置文件
+
 // Load 读取设置：文件缺失或损坏时返回默认值。
 func Load() Config {
+	mu.Lock()
+	defer mu.Unlock()
+	return load()
+}
+
+// Update 读出最新设置、修改后保存：只改自己关心的字段，不影响别处保存的内容。
+func Update(change func(c *Config)) error {
+	mu.Lock()
+	defer mu.Unlock()
+	c := load()
+	change(&c)
+	return save(c)
+}
+
+// SaveApp 保存应用本身的设置，各工具记住的选择以文件里的为准
+// （应用启动时读入的那份可能已经旧了）。
+func SaveApp(app Config) error {
+	return Update(func(c *Config) {
+		app.ToolConfig = c.ToolConfig
+		*c = app
+	})
+}
+
+func load() Config {
 	def := Defaults()
 	path, err := Path()
 	if err != nil {
@@ -85,6 +119,12 @@ func Load() Config {
 
 // Save 保存设置到用户配置目录。
 func Save(c Config) error {
+	mu.Lock()
+	defer mu.Unlock()
+	return save(c)
+}
+
+func save(c Config) error {
 	path, err := Path()
 	if err != nil {
 		return err

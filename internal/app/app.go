@@ -128,7 +128,7 @@ func (a *App) SetLauncher(w *mygo.Window) {
 	if !a.cfg.HideFloatBall {
 		a.showFloatBall()
 	}
-	go a.updateLoop() // 启动即查（如到期），此后按间隔周期检查
+	go a.updateLoop() // 启动即查，此后按间隔周期检查
 }
 
 // createTray 创建任务栏/通知区图标与菜单。
@@ -186,18 +186,20 @@ func (a *App) quit() {
 	mygo.App.Quit()
 }
 
-// updateLoop 周期检查更新的调度：每小时醒一次，到期（间隔已配置且
+// updateLoop 检查更新的调度：启动时查一次；之后每小时醒一次，到期（间隔已配置且
 // 距上次检查超过间隔）才真正发起检查——常驻不关的应用也能收到更新。
 func (a *App) updateLoop() {
-	if a.shouldCheck() {
-		a.autoCheck()
+	if a.cfg.UpdateIntervalHours > 0 { // 启动时总是查一次，不受间隔限制
+		a.launcher.Update(a.checkNow)
 	}
 	tk := time.NewTicker(time.Hour)
 	defer tk.Stop()
 	for range tk.C {
-		if a.shouldCheck() {
-			a.autoCheck()
-		}
+		a.launcher.Update(func() {
+			if a.update == nil && a.shouldCheck() {
+				a.checkNow()
+			}
+		})
 	}
 }
 
@@ -210,27 +212,10 @@ func (a *App) shouldCheck() bool {
 	return time.Since(a.cfg.LastUpdateCheck) >= time.Duration(h)*time.Hour
 }
 
-// autoCheck 后台静默检查一次更新；发现新版本才提示，失败静默。
-func (a *App) autoCheck() {
-	if !mygo.Updater.Enabled() {
-		return // 开发构建（go run）没有更新信息
-	}
-	up, err := mygo.Updater.Check(context.Background())
-	a.cfg.LastUpdateCheck = time.Now()
-	_ = settings.Save(a.cfg)
-	if err == nil && up != nil && a.launcher != nil {
-		a.launcher.Update(func() {
-			a.update = up
-			a.progress = "发现新版本 v" + up.Version
-			a.invalidate()
-		})
-	}
-}
-
-// checkNow 手动检查更新：结果反映在主界面与设置窗口的状态文字里，
+// checkNow 检查更新（启动时、定时与手动共用，在界面线程调用）：过程与结果都反映在主界面与设置窗口的状态文字里，
 // 发现新版本后两处的更新按钮都变成「安装并重启」。
 func (a *App) checkNow() {
-	if a.updating {
+	if a.updating || !mygo.Updater.Enabled() { // 开发构建（go run）没有更新信息
 		return
 	}
 	a.updating = true
@@ -238,10 +223,12 @@ func (a *App) checkNow() {
 	a.invalidate()
 	go func() {
 		up, err := mygo.Updater.Check(context.Background())
-		a.cfg.LastUpdateCheck = time.Now()
-		_ = settings.Save(a.cfg)
 		a.launcher.Update(func() {
 			a.updating = false
+			if err == nil { // 失败不算查过，下个小时再试
+				a.cfg.LastUpdateCheck = time.Now()
+				_ = settings.SaveApp(a.cfg)
+			}
 			switch {
 			case err != nil:
 				a.progress = "检查失败：" + err.Error()
@@ -438,7 +425,13 @@ func (a *App) updateRow(c *ui.Context) {
 	ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 		if mygo.Updater.Enabled() {
 			label := a.updateLabel("检查更新")
-			if ui.Button(c.Key("update"), label).Disabled(a.updating).Clicked() {
+			var btn ui.Element
+			if a.update != nil && !a.updating {
+				btn = ui.PrimaryButton(c.Key("install"), label) // 有新版本时突出显示
+			} else {
+				btn = ui.Button(c.Key("update"), label).Disabled(a.updating)
+			}
+			if btn.Clicked() {
 				a.onUpdateClicked()
 			}
 			ui.Text(c, a.progress).FontSize(12).TextColor(t.TextMuted).Wrap().Grow(1)

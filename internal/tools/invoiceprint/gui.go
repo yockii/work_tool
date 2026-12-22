@@ -693,12 +693,12 @@ func (p *page) jobTitle() string {
 
 // rememberChoices 记住打印机与版式，下次打开沿用。
 func (p *page) rememberChoices(printer string) {
-	cfg := settings.Load()
-	cfg.InvoicePrinter = printer
-	cfg.InvoicePerPage = perPageOptions[p.perPage]
-	cfg.InvoiceOrient = p.orient
-	cfg.InvoiceNoBorder = !p.border
-	_ = settings.Save(cfg)
+	_ = settings.Update(func(cfg *settings.Config) {
+		cfg.InvoicePrinter = printer
+		cfg.InvoicePerPage = perPageOptions[p.perPage]
+		cfg.InvoiceOrient = p.orient
+		cfg.InvoiceNoBorder = !p.border
+	})
 }
 
 // export 把拼版导出为 PDF 文件。

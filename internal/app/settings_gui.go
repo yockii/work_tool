@@ -142,7 +142,7 @@ func (sw *settingsWindow) appearanceSection(c *ui.Context, t *ui.Theme) {
 	if next != o {
 		sw.app.cfg.Appearance, sw.app.cfg.Material, sw.app.cfg.Accent = next.Mode, next.Material, next.Accent
 		sw.app.cfg.Transparency = next.Transparency
-		_ = settings.Save(sw.app.cfg)
+		_ = settings.SaveApp(sw.app.cfg)
 		appearance.Set(next)
 		if b := sw.app.ball; b != nil {
 			b.win.Invalidate()
@@ -211,7 +211,7 @@ func (sw *settingsWindow) generalSection(c *ui.Context, t *ui.Theme) {
 func (sw *settingsWindow) updateSection(c *ui.Context, t *ui.Theme) {
 	prev := sw.interval
 	section(c, t, "更新", func() {
-		field(c, t, "自动检测间隔", "常驻不关的应用也会按此间隔周期检查；「关闭」后仍可在托盘或此处手动检查", func() {
+		field(c, t, "自动检测间隔", "每次启动都会检查，一直开着时按此间隔再查；「关闭」后只能手动检查", func() {
 			ui.Select(c.Key("interval"), &sw.interval, intervalOptions).Width(190)
 		})
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -274,7 +274,7 @@ func (sw *settingsWindow) saveSettings() {
 	sw.app.cfg.CloseToTray = sw.closeTray
 	sw.app.cfg.HideFloatBall = !sw.floatBall
 	sw.app.cfg.FloatBallStatic = !sw.breathe
-	_ = settings.Save(sw.app.cfg)
+	_ = settings.SaveApp(sw.app.cfg)
 }
 
 // intervalIndex 当前下拉选择对应的间隔小时数下标。

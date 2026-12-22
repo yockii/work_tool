@@ -1004,21 +1004,21 @@ func (p *page) printAll() {
 
 // rememberChoices 记住打印机与选中文件的设置，作为下次新文件的默认。
 func (p *page) rememberChoices(printer string) {
-	cfg := settings.Load()
-	cfg.BatchPrinter = printer
-	if it := p.selected(); it != nil {
-		d := it.doc()
-		for i := range d.Schemes {
-			d.Schemes[i].Worksheets = nil // 表名只对这个文件有意义
+	_ = settings.Update(func(cfg *settings.Config) {
+		cfg.BatchPrinter = printer
+		if it := p.selected(); it != nil {
+			d := it.doc()
+			for i := range d.Schemes {
+				d.Schemes[i].Worksheets = nil // 表名只对这个文件有意义
+			}
+			p.defaults, p.orient, p.scale = d.Schemes, it.orient, it.scale
+			cfg.BatchOrient = it.orient
+			cfg.BatchScale = max(slices.Index(scaleNames, it.scale), 0)
+			if b, err := json.Marshal(d.Schemes); err == nil {
+				cfg.BatchSchemes = b
+			}
 		}
-		p.defaults, p.orient, p.scale = d.Schemes, it.orient, it.scale
-		cfg.BatchOrient = it.orient
-		cfg.BatchScale = max(slices.Index(scaleNames, it.scale), 0)
-		if b, err := json.Marshal(d.Schemes); err == nil {
-			cfg.BatchSchemes = b
-		}
-	}
-	_ = settings.Save(cfg)
+	})
 }
 
 // card 是带边框的分组卡片。
