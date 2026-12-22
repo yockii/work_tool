@@ -25,13 +25,37 @@ import (
 
 // QRStyle 是二维码的外观样式。
 type QRStyle struct {
-	FG         color.RGBA  // 前景色（模块颜色）
-	BG         color.RGBA  // 背景色（A=0 时保存的 PNG 为透明底）
-	Gradient   bool        // 前景对角渐变（FG → 自动加深的同色系）
-	Dots       bool        // 圆点模块（false=方块）
-	RoundLogos bool        // 定位角画成圆环风格
-	Logo       image.Image // 中心 Logo 图（nil 不贴）；建议配合 level=H
+	FG         color.RGBA   // 前景色（模块颜色）
+	BG         color.RGBA   // 背景色（A=0 时保存的 PNG 为透明底）
+	Gradient   bool         // 前景渐变（FG → FG2）
+	GradKind   GradientKind // 渐变类型：线性 / 从中心发散的径向
+	GradDir    GradientDir  // 线性渐变方向
+	FG2        color.RGBA   // 渐变终点色；A=0 时用 FG 自动加深的同色系
+	EyeColor   color.RGBA   // 定位角单独配色；A=0 时跟随模块颜色
+	Dots       bool         // 圆点模块（false=方块）
+	RoundLogos bool         // 定位角画成圆环风格
+	Logo       image.Image  // 中心 Logo 图（nil 不贴）；建议配合 level=H
 }
+
+// GradientKind 是渐变类型。
+type GradientKind int
+
+// 渐变类型。
+const (
+	GradLinear GradientKind = iota // 线性
+	GradRadial                     // 径向：中心 FG，向四角过渡到 FG2
+)
+
+// GradientDir 是线性渐变的方向（从 FG 到 FG2）。
+type GradientDir int
+
+// 线性渐变方向。
+const (
+	GradDiagonal     GradientDir = iota // 左上 → 右下
+	GradHorizontal                      // 左 → 右
+	GradVertical                        // 上 → 下
+	GradAntiDiagonal                    // 左下 → 右上
+)
 
 // Generate 生成经典黑白样式的二维码 PNG 字节。
 // level: 0=L 1=M 2=Q 3=H（容错率，默认 M）；quietZone 为四周留白模块数（默认 4）。
@@ -227,7 +251,13 @@ func renderQR(bm *encoder.ByteMatrix, st QRStyle, scale, quietZone int) *image.R
 			if bm.Get(x, y) != 1 {
 				continue
 			}
+			if st.RoundLogos && inFinder(x, y) {
+				continue // 圆形定位角整体在下面另画，不先画方块
+			}
 			c := moduleColor(st, x, y, n)
+			if st.EyeColor.A != 0 && inFinder(x, y) {
+				c = st.EyeColor
+			}
 			if st.Dots && !functional(x, y) {
 				fillDisc(img, px(x)+ms/2, px(y)+ms/2, ms*0.45, c)
 			} else {
@@ -241,17 +271,19 @@ func renderQR(bm *encoder.ByteMatrix, st QRStyle, scale, quietZone int) *image.R
 		for _, fp := range [3][2]int{{0, 0}, {n - 7, 0}, {0, n - 7}} {
 			cx := px(fp[0]+3) + ms/2
 			cy := px(fp[1]+3) + ms/2
-			ring := st.FG
-			if st.Gradient {
-				ring = gradientAt(st, fp[0]+3, fp[1]+3, n)
+			ring := gradientAt(st, fp[0]+3, fp[1]+3, n)
+			if st.EyeColor.A != 0 {
+				ring = st.EyeColor
 			}
-			fillDisc(img, cx, cy, ms*2.8, ring) // 外环区域
+			// 按标准定位图案 1:1:3:1:1 的比例画：外环直径 7 模块、环宽 1、
+			// 中心圆点直径 3，扫码器据此估算模块大小，比例不对会读错网格。
+			fillDisc(img, cx, cy, ms*3.5, ring) // 外环区域
 			hole := st.BG                       // 挖孔
 			if hole.A == 0 {
 				hole = color.RGBA{255, 255, 255, 255}
 			}
-			fillDisc(img, cx, cy, ms*1.9, hole)
-			fillDisc(img, cx, cy, ms*1.1, ring) // 中心圆点
+			fillDisc(img, cx, cy, ms*2.5, hole)
+			fillDisc(img, cx, cy, ms*1.5, ring) // 中心圆点
 		}
 	}
 
@@ -275,13 +307,35 @@ func inFinder(x, y, n int) bool {
 	return (x < 7 && y < 7) || (x >= n-7 && y < 7) || (x < 7 && y >= n-7)
 }
 
-// moduleColor 第 (x,y) 模块的颜色（支持对角渐变）。
+// moduleColor 第 (x,y) 模块的颜色（支持线性/径向渐变）。
 func moduleColor(st QRStyle, x, y, n int) color.RGBA {
 	if !st.Gradient {
 		return st.FG
 	}
-	t := (float64(x) + float64(y)) / float64(2*n)
-	return lerpColor(st.FG, darker(st.FG, 0.55), t)
+	end := st.FG2
+	if end.A == 0 {
+		end = darker(st.FG, 0.55)
+	}
+	return lerpColor(st.FG, end, gradientT(st, x, y, n))
+}
+
+// gradientT 是模块 (x,y) 在渐变上的位置（0=FG，1=FG2）。
+func gradientT(st QRStyle, x, y, n int) float64 {
+	m := float64(max(n-1, 1))
+	fx, fy := float64(x), float64(y)
+	if st.GradKind == GradRadial {
+		c := m / 2
+		return math.Min(1, math.Hypot(fx-c, fy-c)/(c*math.Sqrt2))
+	}
+	switch st.GradDir {
+	case GradHorizontal:
+		return fx / m
+	case GradVertical:
+		return fy / m
+	case GradAntiDiagonal:
+		return (fx + (m - fy)) / (2 * m)
+	}
+	return (fx + fy) / (2 * m)
 }
 
 // darker 同色系加深。
@@ -369,6 +423,11 @@ func Read(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return ReadImage(img)
+}
+
+// ReadImage 读取图片中的二维码内容（也用于检查生成的二维码能否扫出）。
+func ReadImage(img image.Image) (string, error) {
 	bmp, err := gozxing.NewBinaryBitmapFromImage(img)
 	if err != nil {
 		return "", err
