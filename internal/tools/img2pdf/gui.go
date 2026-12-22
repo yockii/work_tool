@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/yockii/work_tool/internal/appearance"
 	"github.com/yockii/work_tool/internal/clipimg"
 	"github.com/yockii/work_tool/internal/docscan"
 )
@@ -199,7 +200,7 @@ func (p *page) list(c *ui.Context) {
 					// 手动锚定徽标（左上角第二行）：有则导出套用手动四角，点击恢复自动检测
 					if it.userQuad != nil {
 						man := ui.Column(c.Key("man")).Height(20).Radius(6).
-							Background(ui.Hex("#F59E0B")).Padding(0, 6).Center().
+							Background(t.Warning).Padding(0, 6).Center().
 							Attach(ui.AnchorTopLeft, ui.AnchorTopLeft).Left(10).Top(34)
 						man.Children(func() {
 							ui.Text(c, "手动·点击还原").FontSize(10).
@@ -613,8 +614,10 @@ func (p *page) openEditor(it *item) {
 		MinHeight: 620,
 		StateKey:  fmt.Sprintf("preview-%d", it.id),
 		Frameless: true,
+		Vibrancy:  appearance.WindowVibrancy(),
 		Content:   ui.View(pw.view),
 	})
+	appearance.Track(pw.win)
 	p.previews[it.id] = pw
 	pw.win.OnClosed(func() { delete(p.previews, it.id) })
 	pw.generateResult()
@@ -622,7 +625,7 @@ func (p *page) openEditor(it *item) {
 
 // view 构建预览/编辑窗口。
 func (pw *imageEditor) view(c *ui.Context) {
-	t := c.Theme()
+	t := appearance.Apply(c)
 	it := pw.page.itemByID(pw.itemID)
 	ui.Column(c).Fill().Children(func() {
 		ui.Row(c).Height(40).Padding(0, 6, 0, 12).Gap(6).Children(func() {
@@ -709,7 +712,7 @@ func (pw *imageEditor) view(c *ui.Context) {
 				ui.Row(c).Height(24).Padding(0, 12).Gap(10).Children(func() {
 					if it.userQuad != nil {
 						ui.Text(c, "已手动锚定四角").FontSize(12).
-							TextColor(ui.Hex("#F59E0B")).Wrap()
+							TextColor(t.Warning).Wrap()
 					}
 					if pw.note != "" {
 						ui.Text(c, pw.note).FontSize(12).TextColor(t.TextMuted).Wrap()

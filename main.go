@@ -22,6 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/yockii/work_tool/internal/app"
+	"github.com/yockii/work_tool/internal/appearance"
 	"github.com/yockii/work_tool/internal/buildinfo"
 	"github.com/yockii/work_tool/internal/ghfetch"
 	"github.com/yockii/work_tool/internal/registry"
@@ -58,8 +59,10 @@ func main() {
 			MinHeight: 520,
 			StateKey:  "main", // 记住窗口位置与大小
 			Frameless: true,   // 自绘标题栏（品牌 + 设置/最小化/关闭）
+			Vibrancy:  appearance.WindowVibrancy(),
 			Content:   ui.View(a.View),
 		})
+		appearance.Track(w)
 		a.SetLauncher(w)
 	})
 	if err := mygo.App.Run(); err != nil {

@@ -148,7 +148,7 @@ func (p *page) genView(c *ui.Context, t *ui.Theme) {
 			p.generate()
 		}
 		if p.genErr != "" {
-			ui.Text(c, p.genErr).FontSize(12).TextColor(ui.Hex("#DC2626")).Wrap()
+			ui.Text(c, p.genErr).FontSize(12).TextColor(t.Danger).Wrap()
 		}
 		if p.genPNG != nil {
 			ui.Image(c, p.genPNG).Fit(ui.Contain).Grow(1)
@@ -199,7 +199,7 @@ func (p *page) readView(c *ui.Context, t *ui.Theme) {
 			ui.Text(c, p.readName).FontSize(12).TextColor(t.TextMuted).Wrap()
 		}
 		if p.readErr != "" {
-			ui.Text(c, p.readErr).FontSize(12).TextColor(ui.Hex("#DC2626")).Wrap()
+			ui.Text(c, p.readErr).FontSize(12).TextColor(t.Danger).Wrap()
 		}
 		if p.readRes != "" {
 			ui.Text(c, "内容：").FontSize(13).Bold()

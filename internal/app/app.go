@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/yockii/work_tool/internal/appearance"
 	"github.com/yockii/work_tool/internal/buildinfo"
 	"github.com/yockii/work_tool/internal/registry"
 	"github.com/yockii/work_tool/internal/settings"
@@ -49,21 +50,6 @@ var (
 	iconGear  = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.24a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.24a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.24a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.24a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>`))
 )
 
-// theme 是全局暗色主题：深炭底、克制描边、蓝色点缀（科技感），
-// 主窗口/工具窗口/设置窗口共用，保证观感一致。以 DarkTheme 为底只调表面色。
-var theme = func() *ui.Theme {
-	t := ui.DarkTheme()
-	t.Background = ui.Hex("#17181C")
-	t.Surface = ui.Hex("#1F2228")
-	t.SurfaceHover = ui.Hex("#272B33")
-	t.Border = ui.Hex("#2E333D")
-	t.Text = ui.Hex("#EAEDF2")
-	t.TextMuted = ui.Hex("#969EAB")
-	t.Accent = ui.Hex("#4C8DFF")
-	t.Radius = 8
-	return t
-}()
-
 // App 是整个应用：主窗口启动器 + 已打开的工具窗口。
 type App struct {
 	launcher    *mygo.Window
@@ -94,10 +80,17 @@ type toolWindow struct {
 
 // New 创建应用状态（加载用户设置）。
 func New() *App {
-	return &App{
+	a := &App{
 		tools: map[string]*toolWindow{},
 		cfg:   settings.Load(),
 	}
+	appearance.Set(a.appearanceOptions())
+	return a
+}
+
+// appearanceOptions 是设置中的外观选项。
+func (a *App) appearanceOptions() appearance.Options {
+	return appearance.Options{Mode: a.cfg.Appearance, Material: a.cfg.Material, Accent: a.cfg.Accent}
 }
 
 // SetIcon 设置应用图标（PNG），创建窗口时设置任务栏图标。
@@ -334,8 +327,10 @@ func (a *App) createTool(t registry.Tool) *toolWindow {
 		MinHeight: 480,
 		StateKey:  "tool-" + t.ID, // 记住窗口位置与大小
 		Frameless: true,
+		Vibrancy:  appearance.WindowVibrancy(),
 		Content:   ui.View(tw.view),
 	})
+	appearance.Track(tw.win)
 	_ = tw.win.SetIcon(a.icon)
 	tw.page.SetWindow(tw.win)
 	a.tools[t.ID] = tw
@@ -346,7 +341,7 @@ func (a *App) createTool(t registry.Tool) *toolWindow {
 // View 构建主窗口（启动器）：自绘标题栏（品牌 + 设置/最小化/关闭）
 // + 工具入口卡片网格，全局暗色主题。
 func (a *App) View(c *ui.Context) {
-	c.SetTheme(theme)
+	appearance.Apply(c)
 	// 排队的操作（如从设置按钮打开设置窗口）
 	if ops := a.pending; len(ops) > 0 {
 		a.pending = nil
@@ -453,7 +448,7 @@ func iconBtn(c *ui.Context, key string, icon func(), onClick func()) {
 
 // view 构建工具窗口：自绘标题栏（工具名 + 置顶/最小化/关闭）+ 工具界面。
 func (tw *toolWindow) view(c *ui.Context) {
-	c.SetTheme(theme)
+	appearance.Apply(c)
 	t := c.Theme()
 	ui.Column(c).Fill().Children(func() {
 		// 注意：这里不能用 Fill()（那是占满父容器整个 content box，双轴），

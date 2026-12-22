@@ -25,6 +25,13 @@ type Config struct {
 	FloatBallX      int  `json:"float_ball_x"`
 	FloatBallY      int  `json:"float_ball_y"`
 	FloatBallPlaced bool `json:"float_ball_placed"`
+	// FloatBallStatic 为 true 时关闭悬浮球的呼吸灯（默认开启）。
+	FloatBallStatic bool `json:"float_ball_static"`
+	// Appearance/Material/Accent 是外观设置（见 internal/appearance）；
+	// 空值为默认：深色、不透明、海蓝。
+	Appearance string `json:"appearance"`
+	Material   string `json:"material"`
+	Accent     string `json:"accent"`
 }
 
 // Defaults 返回默认设置。

@@ -1,11 +1,13 @@
 package app
 
 import (
+	"math"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/yockii/work_tool/internal/appearance"
 	"github.com/yockii/work_tool/internal/buildinfo"
 	"github.com/yockii/work_tool/internal/registry"
 	"github.com/yockii/work_tool/internal/settings"
@@ -30,7 +32,7 @@ import (
 //     浮出窗口会因失焦立刻关闭。
 
 const (
-	ballWindowSize  = 64 // 球窗口边长（DIP）
+	ballWindowSize  = 72 // 球窗口边长（DIP）：四周留出呼吸灯光晕的空间
 	ballSize        = 52 // 球本体直径
 	ballDragSlop    = 4  // 指针移动超过即视为拖动
 	ballClickIgnore = 300 * time.Millisecond
@@ -66,6 +68,7 @@ type floatBall struct {
 
 	// 拖入文件
 	ballOver  bool
+	hovered   bool // 鼠标在球上（上一帧）
 	panelOver bool
 	lastOver  time.Time
 	carried   []string // 丢在球上、等待点选工具的文件
@@ -140,7 +143,7 @@ func (fb *floatBall) later(fn func()) {
 }
 
 func (fb *floatBall) ballView(c *ui.Context) {
-	c.SetTheme(theme)
+	appearance.ApplyLocal(c)
 	if ops := fb.pending; len(ops) > 0 {
 		fb.pending = nil
 		for _, fn := range ops {
@@ -152,10 +155,17 @@ func (fb *floatBall) ballView(c *ui.Context) {
 		fb.icon = ui.NewBitmap(fb.app.brandImg)
 	}
 	c.Root().Background(ui.Transparent)
-	ui.Column(c).Fill().Center().Children(func() {
+	breathe := !fb.app.cfg.FloatBallStatic && !c.Preferences().ReduceMotion
+	active := fb.hovered || fb.panel != nil || fb.ballOver
+	stage := ui.Column(c).Fill().Center()
+	stage.Draw(func(p *ui.Painter, r ui.Rect) {
+		paintGlow(p, r, t.Accent, breathe, active)
+	})
+	stage.Children(func() {
 		ball := ui.Column(c.Key("ball")).Width(ballSize).Height(ballSize).
-			Radius(ballSize/2).Center().Background(t.Surface).Border(2, t.Border)
-		if ball.Hovered() || fb.panel != nil {
+			Radius(ballSize/2).Center().Background(t.Surface).Border(2, t.Accent.Alpha(0.45))
+		fb.hovered = ball.Hovered()
+		if fb.hovered || fb.panel != nil {
 			ball.Border(2, t.Accent)
 		}
 
@@ -171,6 +181,30 @@ func (fb *floatBall) ballView(c *ui.Context) {
 			}
 		})
 	})
+}
+
+// 呼吸灯参数：一个周期的时长、光晕强弱范围。
+const (
+	breathPeriod = 3200 * time.Millisecond
+	breathFPS    = 30 // 缓慢的明暗变化 30 帧足够平滑，常驻也省电
+)
+
+// paintGlow 在球的外圈画强调色光晕。breathe 时随时间缓慢明暗（只重绘不重建视图）；
+// active（悬停、面板打开、文件拖到球上）时光晕最亮且不再起伏。
+func paintGlow(p *ui.Painter, r ui.Rect, accent ui.Color, breathe, active bool) {
+	var k float32 // 0..1 光晕强度
+	switch {
+	case active:
+		k = 1
+	case breathe:
+		phase := float64(p.Now().UnixMilli()%breathPeriod.Milliseconds()) / float64(breathPeriod.Milliseconds())
+		k = float32(0.5 - 0.5*math.Cos(2*math.Pi*phase))
+		p.AnimationFrameRate(breathFPS)
+	default:
+		return // 关闭呼吸灯：只保留描边
+	}
+	ball := ui.Rect{X: r.X + (r.W-ballSize)/2, Y: r.Y + (r.H-ballSize)/2, W: ballSize, H: ballSize}
+	p.Shadow(ball, ballSize/2, 0, 0, 6+6*k, 1+2*k, accent.Alpha(0.18+0.5*k))
 }
 
 // handleFileDrag 处理从其他应用拖到球上的文件。
@@ -258,6 +292,7 @@ func (fb *floatBall) openPanel(anchor ui.Rect, mode ballPanelMode) {
 		Height:    h,
 		Focusable: mode == panelClick,
 		Shadow:    true,
+		Vibrancy:  appearance.FlyoutVibrancy(),
 		Content:   ui.View(fb.panelView),
 	})
 	fb.panel = panel
@@ -273,7 +308,7 @@ func (fb *floatBall) openPanel(anchor ui.Rect, mode ballPanelMode) {
 }
 
 func (fb *floatBall) panelView(c *ui.Context) {
-	c.SetTheme(theme)
+	appearance.Apply(c)
 	t := c.Theme()
 	c.Root().Background(ui.Transparent)
 
@@ -284,7 +319,11 @@ func (fb *floatBall) panelView(c *ui.Context) {
 
 	withFiles := fb.mode == panelDrag || fb.carried != nil
 	anyOver := false
-	ui.Column(c).Fill().Background(t.Surface).Border(1, t.Border).Radius(10).Padding(8).Gap(4).Children(func() {
+	bg := t.Surface
+	if c.Vibrancy() {
+		bg = t.Background // 亚克力面板：用带遮罩的底色保证文字可读
+	}
+	ui.Column(c).Fill().Background(bg).Border(1, t.Border).Radius(10).Padding(8).Gap(4).Children(func() {
 		for _, tool := range registry.All() {
 			tool := tool
 			ok := !withFiles || fb.accepts[tool.ID]
