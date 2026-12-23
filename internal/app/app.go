@@ -5,12 +5,9 @@ package app
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"fmt"
 	"image"
 	"image/png"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -22,25 +19,6 @@ import (
 	"github.com/yockii/work_tool/internal/registry"
 	"github.com/yockii/work_tool/internal/settings"
 )
-
-//go:embed assets/work-tool-mcp.exe
-var mcpServerExe []byte
-
-// MaterializeMCP 把内置的 MCP 服务端 exe 写到 dir（见 AgentDir）：
-// 文件缺失或内容变化时写入（幂等）。嵌入的是 CI 打包时放置的
-// 对应平台 MCP exe；本地开发构建嵌的是占位说明（非 PE 文件），跳过不写。
-func MaterializeMCP(dir string) {
-	if len(mcpServerExe) < 1<<20 {
-		return
-	}
-	path := filepath.Join(dir, "work-tool-mcp.exe")
-	if cur, err := os.ReadFile(path); err == nil && string(cur) == string(mcpServerExe) {
-		return
-	}
-	if err := os.WriteFile(path, mcpServerExe, 0o755); err != nil {
-		return
-	}
-}
 
 // 自绘标题栏的高度：主窗口，以及工具与设置窗口。
 const (
