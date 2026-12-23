@@ -42,7 +42,12 @@ jobs:
             echo "== $p"
             GOOS="${p%/*}" GOARCH="${p#*/}" go build -trimpath -ldflags "-s -w" \
               -o internal/app/assets/work-tool-mcp.exe ./cmd/work-tool-mcp
-            go tool mygo build -platform "$p" -version "$TAG" -upload
+            # 各平台同时更新 SHA256SUMS 会撞车（一方刚删掉另一方要替换的文件），失败时重来
+            for try in 1 2 3; do
+              go tool mygo build -platform "$p" -version "$TAG" -upload && break
+              [ $try = 3 ] && exit 1
+              sleep $((RANDOM % 20 + 10))
+            done
           done
 
       # 独立的 MCP 服务端资产（供不装 GUI、只要 MCP 的场景直下），
@@ -56,12 +61,15 @@ jobs:
             ext=""; [ "$os" = "windows" ] && ext=".exe"
             f="work-tool-mcp-${TAG}-${os}-${arch}${ext}"
             GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "$f" ./cmd/work-tool-mcp
-            gh release upload "$TAG" "$f" --repo yockii/work_tool --clobber
             sha="$(sha256sum "$f" | cut -d' ' -f1)"
-            rm -f SHA256SUMS
-            gh release download "$TAG" --repo yockii/work_tool \
-              --pattern "SHA256SUMS" --output SHA256SUMS 2>/dev/null || true
-            { grep -vF "$f" SHA256SUMS 2>/dev/null || true; echo "$sha  $f"; } > SHA256SUMS.new
-            mv SHA256SUMS.new SHA256SUMS
-            gh release upload "$TAG" SHA256SUMS --repo yockii/work_tool --clobber
+            for try in 1 2 3; do
+              rm -f SHA256SUMS
+              gh release download "$TAG" --repo yockii/work_tool \
+                --pattern "SHA256SUMS" --output SHA256SUMS 2>/dev/null || true
+              { grep -vF "$f" SHA256SUMS 2>/dev/null || true; echo "$sha  $f"; } > SHA256SUMS.new
+              mv SHA256SUMS.new SHA256SUMS
+              gh release upload "$TAG" "$f" SHA256SUMS --repo yockii/work_tool --clobber && break
+              [ $try = 3 ] && exit 1
+              sleep $((RANDOM % 20 + 10))
+            done
           done
