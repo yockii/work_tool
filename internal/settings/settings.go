@@ -54,6 +54,8 @@ type ToolConfig struct {
 	BatchSchemes json.RawMessage `json:"batch_schemes,omitempty"`
 	BatchOrient  int             `json:"batch_orient"`
 	BatchScale   int             `json:"batch_scale"`
+	// 扫描：上次的选择（JSON，由扫描工具解释）
+	Scan json.RawMessage `json:"scan,omitempty"`
 }
 
 // Defaults 返回默认设置。
