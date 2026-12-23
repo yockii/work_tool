@@ -61,6 +61,8 @@ func Exts() []string {
 type engine struct {
 	name    string
 	convert func(ctx context.Context, kind Kind, src, dst string) error
+	// docx 把文字文档另存为 .docx；nil=不支持
+	docx func(ctx context.Context, src, dst string) error
 	// sheets 把表格的每张可见工作表各导出为 PDF（写到 dir）；nil=不支持
 	sheets func(ctx context.Context, src, dir string) ([]Sheet, error)
 }
@@ -93,9 +95,54 @@ func engines() []engine {
 	if bin := sofficePath(); bin != "" {
 		es = append(es, engine{name: "LibreOffice", convert: func(ctx context.Context, _ Kind, src, dst string) error {
 			return libreConvert(ctx, bin, src, dst)
+		}, docx: func(ctx context.Context, src, dst string) error {
+			return libreConvert(ctx, bin, src, dst)
 		}})
 	}
 	return es
+}
+
+// ToDocx 把旧格式的文字文档（.doc、.wps、.rtf、.odt 等）转成 .docx，返回缓存里的文件。
+func ToDocx(ctx context.Context, src string) (string, error) {
+	if KindOf(src) != KindWriter {
+		return "", fmt.Errorf("不是文字文档：%s", filepath.Base(src))
+	}
+	abs, key, dir, err := cacheKey(src)
+	if err != nil {
+		return "", err
+	}
+	out := filepath.Join(dir, key+".docx")
+	if fi, err := os.Stat(out); err == nil && fi.Size() > 0 {
+		return out, nil
+	}
+	convMu.Lock()
+	defer convMu.Unlock()
+	var errs []string
+	for _, e := range engines() {
+		if e.docx == nil {
+			continue
+		}
+		tmp := filepath.Join(dir, key+".tmp.docx")
+		os.Remove(tmp)
+		cctx, cancel := context.WithTimeout(ctx, Timeout)
+		err := e.docx(cctx, abs, tmp)
+		cancel()
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err == nil {
+			if fi, serr := os.Stat(tmp); serr == nil && fi.Size() > 0 {
+				return out, os.Rename(tmp, out)
+			}
+			err = errors.New("没有生成文件")
+		}
+		os.Remove(tmp)
+		errs = append(errs, e.name+"："+err.Error())
+	}
+	if len(errs) == 0 {
+		return "", ErrNoEngine
+	}
+	return "", fmt.Errorf("转换 %s 失败：%s", filepath.Base(src), strings.Join(errs, "；"))
 }
 
 // ErrNoSheets 表示可用的办公软件不支持按工作表导出（如只有 LibreOffice）。
@@ -286,7 +333,9 @@ func sofficePath() string {
 
 // libreConvert 用 LibreOffice 无界面转换。用独立的配置目录，避免与用户正开着的
 // LibreOffice 抢同一个实例（那样会转换失败或卡住）。
+// libreConvert 用 LibreOffice 转换，目标格式由 dst 的扩展名决定。
 func libreConvert(ctx context.Context, bin, src, dst string) error {
+	format := strings.TrimPrefix(filepath.Ext(dst), ".")
 	outDir, err := os.MkdirTemp("", "work-tool-lo-")
 	if err != nil {
 		return err
@@ -297,17 +346,17 @@ func libreConvert(ctx context.Context, bin, src, dst string) error {
 		profile = "/" + profile // Windows：file:///C:/...
 	}
 	cmd := exec.CommandContext(ctx, bin, "-env:UserInstallation=file://"+profile,
-		"--headless", "--norestore", "--nologo", "--nodefault", "--convert-to", "pdf", "--outdir", outDir, src)
+		"--headless", "--norestore", "--nologo", "--nodefault", "--convert-to", format, "--outdir", outDir, src)
 	hideWindow(cmd)
 	out, err := cmd.CombinedOutput()
-	res := filepath.Join(outDir, strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))+".pdf")
+	res := filepath.Join(outDir, strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))+"."+format)
 	if _, serr := os.Stat(res); serr != nil {
 		msg := strings.TrimSpace(string(out))
 		if err != nil && msg == "" {
 			msg = err.Error()
 		}
 		if msg == "" {
-			msg = "没有生成 PDF"
+			msg = "没有生成文件"
 		}
 		return errors.New(msg)
 	}

@@ -29,6 +29,7 @@ import (
 	"github.com/yockii/work_tool/internal/registry"
 	_ "github.com/yockii/work_tool/internal/tools/batchprint"   // 注册：批量打印
 	_ "github.com/yockii/work_tool/internal/tools/diskclean"    // 注册：C 盘清理（仅 Windows）
+	_ "github.com/yockii/work_tool/internal/tools/docformat"    // 注册：公文排版
 	_ "github.com/yockii/work_tool/internal/tools/img2pdf"      // 注册：图片转 PDF
 	_ "github.com/yockii/work_tool/internal/tools/invoiceprint" // 注册：发票打印
 	_ "github.com/yockii/work_tool/internal/tools/qrcode"       // 注册：二维码

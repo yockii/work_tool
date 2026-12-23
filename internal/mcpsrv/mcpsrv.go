@@ -7,6 +7,7 @@ import (
 
 	"github.com/yockii/work_tool/internal/buildinfo"
 	"github.com/yockii/work_tool/internal/tools/batchprint"
+	"github.com/yockii/work_tool/internal/tools/docformat"
 	"github.com/yockii/work_tool/internal/tools/img2pdf"
 	"github.com/yockii/work_tool/internal/tools/invoiceprint"
 	"github.com/yockii/work_tool/internal/tools/qrcode"
@@ -27,6 +28,7 @@ func New() *mcp.Server {
 	invoiceprint.RegisterMCP(server)
 	batchprint.RegisterMCP(server)
 	scan.RegisterMCP(server)
+	docformat.RegisterMCP(server)
 
 	return server
 }

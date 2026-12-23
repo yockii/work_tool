@@ -104,6 +104,21 @@ func comEngines() []engine {
 				return errors.New("没有装对应的组件")
 			}
 			return comConvert(ctx, t.prog, t.exe, kind, src, exportWhole(kind, dst))
+		}, docx: func(ctx context.Context, src, dst string) error {
+			t, ok := targets[KindWriter]
+			if !ok {
+				return errors.New("没有装对应的组件")
+			}
+			return comConvert(ctx, t.prog, t.exe, KindWriter, src, func(_, doc *ole.IDispatch) error {
+				// wdFormatXMLDocument=12；WPS 与旧版 Word 没有 SaveAs2
+				if _, err := oleutil.CallMethod(doc, "SaveAs2", dst, 12); err == nil {
+					return nil
+				}
+				if _, err := oleutil.CallMethod(doc, "SaveAs", dst, 12); err != nil {
+					return fmt.Errorf("另存为 docx 失败：%v", oleMsg(err))
+				}
+				return nil
+			})
 		}, sheets: func(ctx context.Context, src, dir string) ([]Sheet, error) {
 			t, ok := targets[KindSheet]
 			if !ok {

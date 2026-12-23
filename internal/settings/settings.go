@@ -56,6 +56,8 @@ type ToolConfig struct {
 	BatchScale   int             `json:"batch_scale"`
 	// 扫描：上次的选择（JSON，由扫描工具解释）
 	Scan json.RawMessage `json:"scan,omitempty"`
+	// 公文排版：上次的模板、发文机关等与自定义模板（JSON，由公文排版工具解释）
+	DocFormat json.RawMessage `json:"doc_format,omitempty"`
 }
 
 // Defaults 返回默认设置。
