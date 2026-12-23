@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/yockii/work_tool/internal/chrome"
 	"github.com/yockii/work_tool/internal/clipimg"
 )
 
@@ -278,7 +279,7 @@ func (p *page) readView(c *ui.Context, t *ui.Theme) {
 			zone.Border(2, t.Accent).Background(t.Surface)
 		}
 		zone.Children(func() {
-			title := ui.Text(c, "把含二维码的图片拖到这里，或按 Ctrl+V 粘贴").FontSize(14).Bold()
+			title := ui.Text(c, "把含二维码的图片拖到这里，或按 "+chrome.PasteHint()+" 粘贴").FontSize(14).Bold()
 			if hasResult {
 				title.FontSize(13).Grow(1)
 			}

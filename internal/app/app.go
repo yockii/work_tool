@@ -18,6 +18,7 @@ import (
 
 	"github.com/yockii/work_tool/internal/appearance"
 	"github.com/yockii/work_tool/internal/buildinfo"
+	"github.com/yockii/work_tool/internal/chrome"
 	"github.com/yockii/work_tool/internal/registry"
 	"github.com/yockii/work_tool/internal/settings"
 )
@@ -25,7 +26,7 @@ import (
 //go:embed assets/work-tool-mcp.exe
 var mcpServerExe []byte
 
-// MaterializeMCP 把内置的 MCP 服务端 exe 写到 dir（应用安装目录）：
+// MaterializeMCP 把内置的 MCP 服务端 exe 写到 dir（见 AgentDir）：
 // 文件缺失或内容变化时写入（幂等）。嵌入的是 CI 打包时放置的
 // 对应平台 MCP exe；本地开发构建嵌的是占位说明（非 PE 文件），跳过不写。
 func MaterializeMCP(dir string) {
@@ -40,6 +41,12 @@ func MaterializeMCP(dir string) {
 		return
 	}
 }
+
+// 自绘标题栏的高度：主窗口，以及工具与设置窗口。
+const (
+	LauncherBarHeight = 44
+	toolBarHeight     = 40
+)
 
 // 标题栏图标（SVG 随文本颜色渲染）。
 var (
@@ -130,6 +137,7 @@ func (a *App) SetLauncher(w *mygo.Window) {
 	w.OnClosed(func() { a.hideFloatBall() })
 
 	a.createTray()
+	a.handleDock()
 	if !a.cfg.HideFloatBall {
 		a.showFloatBall()
 	}
@@ -143,7 +151,7 @@ func (a *App) createTray() {
 		return
 	}
 	a.tray = tray
-	_ = tray.SetIcon(a.icon, false)
+	_ = tray.SetIcon(a.trayIcon())
 	tray.SetToolTip(buildinfo.Name)
 	_ = tray.OnClick(func() { a.showLauncher() })
 	tray.SetMenu(mygo.NewMenu(a.menuItems()))
@@ -336,17 +344,16 @@ func (a *App) Open(t registry.Tool) {
 // createTool 创建工具窗口（页面注入窗口引用，关闭时清理）。
 func (a *App) createTool(t registry.Tool) *toolWindow {
 	tw := &toolWindow{tool: t, page: t.NewPage()}
-	tw.win = mygo.NewWindow(mygo.WindowOptions{
+	tw.win = mygo.NewWindow(chrome.Frame(mygo.WindowOptions{
 		Title:     t.Name, // 任务栏标题
 		Width:     880,
 		Height:    620,
 		MinWidth:  720,
 		MinHeight: 480,
 		StateKey:  "tool-" + t.ID, // 记住窗口位置与大小
-		Frameless: true,
 		Vibrancy:  appearance.WindowVibrancy(),
 		Content:   ui.View(tw.view),
-	})
+	}, toolBarHeight))
 	appearance.Track(tw.win)
 	_ = tw.win.SetIcon(a.icon)
 	tw.page.SetWindow(tw.win)
@@ -372,7 +379,7 @@ func (a *App) View(c *ui.Context) {
 	}
 	ui.Column(c).Fill().Children(func() {
 		// 标题栏：品牌 + 拖动区 + 窗口按钮
-		ui.Row(c).Height(44).Padding(0, 8, 0, 14).Gap(8).Children(func() {
+		ui.Row(c).Height(LauncherBarHeight).Padding(0, 8, 0, chrome.PadLeft(c, 14)).Gap(8).Children(func() {
 			if a.brandBmp != nil {
 				ui.Image(c, a.brandBmp).Width(18).Height(18)
 			}
@@ -380,6 +387,9 @@ func (a *App) View(c *ui.Context) {
 			ui.Text(c, "").Grow(1).DragWindow()
 			iconBtn(c, "settings", func() { ui.Icon(c, iconGear) },
 				func() { a.later(a.openSettings) })
+			if chrome.Mac() {
+				return // 用系统的红黄绿按钮
+			}
 			iconBtn(c, "min", func() { ui.Icon(c, iconMin) },
 				func() { a.launcher.Minimize() })
 			iconBtn(c, "close", func() { ui.Icon(c, iconClose) },
@@ -482,7 +492,7 @@ func (tw *toolWindow) view(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
 		// 注意：这里不能用 Fill()（那是占满父容器整个 content box，双轴），
 		// Row 在 Column 里会自动拉伸到整行宽度；固定高度让内容垂直居中
-		ui.Row(c).Height(40).Padding(0, 6, 0, 12).Gap(6).Children(func() {
+		ui.Row(c).Height(toolBarHeight).Padding(0, 6, 0, chrome.PadLeft(c, 12)).Gap(6).Children(func() {
 			// 工具名和空白区都可拖动窗口（双击最大化由框架处理）
 			ui.Text(c, tw.tool.Name).FontSize(13).Bold().DragWindow()
 			ui.Text(c, "").Grow(1).DragWindow()
@@ -496,6 +506,9 @@ func (tw *toolWindow) view(c *ui.Context) {
 				tw.pinned = !tw.pinned
 				tw.win.SetAlwaysOnTop(tw.pinned)
 			})
+			if chrome.Mac() {
+				return // 用系统的红黄绿按钮
+			}
 			iconBtn(c, "min", func() { ui.Icon(c, iconMin) }, func() { tw.win.Minimize() })
 			iconBtn(c, "close", func() { ui.Icon(c, iconClose) }, func() { tw.win.Close() })
 		})

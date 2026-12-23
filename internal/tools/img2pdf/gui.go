@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/yockii/work_tool/internal/appearance"
+	"github.com/yockii/work_tool/internal/chrome"
 	"github.com/yockii/work_tool/internal/clipimg"
 	"github.com/yockii/work_tool/internal/docscan"
 )
@@ -160,7 +161,7 @@ func (p *page) dropZone(c *ui.Context) {
 		zone.Grow(1) // 还没图时占满剩余高度，把导出栏压到底部
 	}
 	zone.Children(func() {
-		ui.Text(c, "把图片拖到这里，或按 Ctrl+V 粘贴").FontSize(14).Bold()
+		ui.Text(c, "把图片拖到这里，或按 "+chrome.PasteHint()+" 粘贴").FontSize(14).Bold()
 		ui.Text(c, "支持拍照件自动矫正；jpg / png / webp / tiff / avif，可多张").
 			FontSize(12).TextColor(t.TextMuted)
 	})
@@ -625,6 +626,9 @@ func (p *page) itemByID(id int) *item {
 	return nil
 }
 
+// editorBarHeight 是编辑窗口自绘标题栏的高度。
+const editorBarHeight = 40
+
 // openEditor 打开某张图片的查看/四角编辑窗口；已打开则聚焦。
 func (p *page) openEditor(it *item) {
 	if pw, ok := p.previews[it.id]; ok {
@@ -632,17 +636,16 @@ func (p *page) openEditor(it *item) {
 		return
 	}
 	pw := &imageEditor{page: p, itemID: it.id, title: it.name, path: it.path, zoom: 1, vzoom: 1}
-	pw.win = mygo.NewWindow(mygo.WindowOptions{
+	pw.win = mygo.NewWindow(chrome.Frame(mygo.WindowOptions{
 		Title:     it.name,
 		Width:     824,
 		Height:    952,
 		MinWidth:  560,
 		MinHeight: 620,
 		StateKey:  fmt.Sprintf("preview-%d", it.id),
-		Frameless: true,
 		Vibrancy:  appearance.WindowVibrancy(),
 		Content:   ui.View(pw.view),
-	})
+	}, editorBarHeight))
 	appearance.Track(pw.win)
 	p.previews[it.id] = pw
 	pw.win.OnClosed(func() { delete(p.previews, it.id) })
@@ -654,9 +657,12 @@ func (pw *imageEditor) view(c *ui.Context) {
 	t := appearance.Apply(c)
 	it := pw.page.itemByID(pw.itemID)
 	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Height(40).Padding(0, 6, 0, 12).Gap(6).Children(func() {
+		ui.Row(c).Height(editorBarHeight).Padding(0, 6, 0, chrome.PadLeft(c, 12)).Gap(6).Children(func() {
 			ui.Text(c, pw.title).FontSize(13).Bold().DragWindow()
 			ui.Text(c, "").Grow(1).DragWindow()
+			if chrome.Mac() {
+				return // 用系统的红黄绿按钮
+			}
 			btnClose := ui.Column(c.Key("close")).Width(36).Height(28).Radius(6).Center()
 			if btnClose.Hovered() {
 				btnClose.Background(t.Surface)

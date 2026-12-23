@@ -10,6 +10,7 @@ import (
 
 	"github.com/yockii/work_tool/internal/appearance"
 	"github.com/yockii/work_tool/internal/buildinfo"
+	"github.com/yockii/work_tool/internal/chrome"
 	"github.com/yockii/work_tool/internal/settings"
 )
 
@@ -42,10 +43,12 @@ func intervalToIndex(h int) int {
 func (sw *settingsWindow) view(c *ui.Context) {
 	t := appearance.Apply(c)
 	ui.Column(c).Fill().Children(func() {
-		ui.Row(c).Height(40).Padding(0, 6, 0, 12).Gap(6).Children(func() {
+		ui.Row(c).Height(toolBarHeight).Padding(0, 6, 0, chrome.PadLeft(c, 12)).Gap(6).Children(func() {
 			ui.Text(c, "设置").FontSize(13).Bold().DragWindow()
 			ui.Text(c, "").Grow(1).DragWindow()
-			iconBtn(c, "close", func() { ui.Icon(c, iconClose) }, func() { sw.win.Close() })
+			if !chrome.Mac() {
+				iconBtn(c, "close", func() { ui.Icon(c, iconClose) }, func() { sw.win.Close() })
+			}
 		})
 		ui.Row(c).Height(1).Background(t.Border)
 		ui.Scroll(c).Grow(1).Children(func() {
@@ -98,11 +101,19 @@ func (sw *settingsWindow) appearanceSection(c *ui.Context, t *ui.Theme) {
 				next.Mode = modeValues[i]
 			}
 		})
-		field(c, t, "窗口材质", "云母随桌面壁纸着色，亚克力透出背后窗口的模糊轮廓。需要 Windows 11 22H2 及以上；"+
-			"系统关闭了透明效果或窗口不在前台时显示为不透明。", func() {
-			i := slices.Index(materialValues, o.Material)
-			if ui.Segmented(c.Key("material"), &i, materialOptions...).Changed() {
-				next.Material = materialValues[i]
+		label, hint, options, values := "窗口材质", "云母随桌面壁纸着色，亚克力透出背后窗口的模糊轮廓。需要 Windows 11 22H2 及以上；"+
+			"系统关闭了透明效果或窗口不在前台时显示为不透明。", materialOptions, materialValues
+		if chrome.Mac() { // macOS 没有云母与亚克力之分，只提供一种半透明
+			label, hint = "窗口背景", "半透明会透出背后窗口的模糊轮廓；系统设置里开启了「减弱透明度」时显示为不透明。"
+			options, values = []string{"不透明", "半透明"}, []string{appearance.MaterialNone, appearance.MaterialMica}
+		}
+		field(c, t, label, hint, func() {
+			i := slices.Index(values, o.Material)
+			if i < 0 { // 设置来自别的系统（如亚克力）：都算半透明
+				i = len(values) - 1
+			}
+			if ui.Segmented(c.Key("material"), &i, options...).Changed() {
+				next.Material = values[i]
 			}
 		})
 		field(c, t, "透明度", "", func() {
@@ -200,7 +211,11 @@ func (sw *settingsWindow) ballSection(c *ui.Context, t *ui.Theme) {
 func (sw *settingsWindow) generalSection(c *ui.Context, t *ui.Theme) {
 	prev := sw.closeTray
 	section(c, t, "通用", func() {
-		ui.Checkbox(c.Key("closetray"), &sw.closeTray, "关闭主窗口时最小化到任务栏")
+		label := "关闭主窗口时最小化到任务栏"
+		if chrome.Mac() {
+			label = "关闭主窗口后继续在后台运行（点程序坞图标可再打开）"
+		}
+		ui.Checkbox(c.Key("closetray"), &sw.closeTray, label)
 	})
 	if sw.closeTray != prev {
 		sw.saveSettings()
@@ -242,17 +257,16 @@ func (a *App) openSettings() {
 	}
 	sw := &settingsWindow{app: a}
 	sw.syncFromApp()
-	sw.win = mygo.NewWindow(mygo.WindowOptions{
+	sw.win = mygo.NewWindow(chrome.Frame(mygo.WindowOptions{
 		Title:     "设置 — " + buildinfo.Name,
 		Width:     480,
 		Height:    640,
 		MinWidth:  420,
 		MinHeight: 360,
 		StateKey:  "settings",
-		Frameless: true,
 		Vibrancy:  appearance.WindowVibrancy(),
 		Content:   ui.View(sw.view),
-	})
+	}, toolBarHeight))
 	appearance.Track(sw.win)
 	a.settingsWin = sw
 	sw.win.OnClosed(func() { a.settingsWin = nil })

@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/transfer"
 
 	"github.com/yockii/work_tool/internal/buildinfo"
+	"github.com/yockii/work_tool/internal/chrome"
 )
 
 // agentPrompt 生成给 AI Agent 的接入说明：带本机真实的安装目录，
@@ -33,11 +34,17 @@ func agentPrompt(dir string) string {
 	return b.String()
 }
 
-// installDir 是应用所在目录（MCP 服务端与 skills 都物化在这里）。
-func installDir() string {
+// AgentDir 是给 Agent 用的文件（MCP 服务端与 skills）所在的目录：应用所在目录；
+// macOS 上应用包签过名、里面不能写东西，改放用户目录。
+func AgentDir() string {
 	exe, err := os.Executable()
 	if err != nil {
 		return "."
+	}
+	if chrome.Mac() {
+		if dir, err := macAgentDir(exe); err == nil {
+			return dir
+		}
 	}
 	return filepath.Dir(exe)
 }
@@ -47,7 +54,7 @@ const agentCopiedFor = 3 * time.Second
 
 // copyAgentPrompt 把接入说明复制到剪贴板，并短暂显示提示。
 func (a *App) copyAgentPrompt() {
-	mygo.Clipboard.Write(transfer.TextData(agentPrompt(installDir())))
+	mygo.Clipboard.Write(transfer.TextData(agentPrompt(AgentDir())))
 	a.agentCopiedAt = time.Now()
 	time.AfterFunc(agentCopiedFor+50*time.Millisecond, a.launcher.Invalidate)
 }

@@ -12,7 +12,8 @@
   或同版本的 `work-tool-*-windows-amd64.tar.gz` 便携版
 - Linux / macOS：对应平台的 `.tar.gz`（macOS 为 `.app` 包 / DMG）
 
-安装后首次启动会自动在安装目录生成 `skills/` 文件夹（供 AI Agent 接入，见下文）。
+安装后首次启动会自动在安装目录生成 `skills/` 文件夹（供 AI Agent 接入，见下文）；
+macOS 上放在 `~/Library/Application Support/work_tool`，不改动应用包。
 
 ## 一个工具，三种入口
 

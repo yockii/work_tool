@@ -116,7 +116,7 @@ func (a *App) hideFloatBall() {
 }
 
 // ballPosition 返回悬浮球的初始位置：上次拖到的位置仍在某个显示器
-// 工作区内就沿用，否则放在主显示器右侧约 1/3 高处。
+// 工作区内就沿用，否则用主显示器上的默认位置。
 func (a *App) ballPosition() (int, int) {
 	c := a.cfg
 	if c.FloatBallPlaced {
@@ -133,7 +133,7 @@ func (a *App) ballPosition() (int, int) {
 	if wa.Width == 0 {
 		return 1200, 300
 	}
-	return wa.X + wa.Width - ballWindowSize - 24, wa.Y + wa.Height/3
+	return defaultBallPosition(wa)
 }
 
 // later 把开窗等操作排到下一帧开头执行。

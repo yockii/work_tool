@@ -24,6 +24,7 @@ import (
 	"github.com/yockii/work_tool/internal/app"
 	"github.com/yockii/work_tool/internal/appearance"
 	"github.com/yockii/work_tool/internal/buildinfo"
+	"github.com/yockii/work_tool/internal/chrome"
 	"github.com/yockii/work_tool/internal/ghfetch"
 	"github.com/yockii/work_tool/internal/registry"
 	_ "github.com/yockii/work_tool/internal/tools/batchprint"   // 注册：批量打印
@@ -40,8 +41,9 @@ func main() {
 	// 更新通道走“直连优先、镜像兜底”的传输层（详见 internal/ghfetch）
 	mygo.Updater.SetHTTPClient(&http.Client{Transport: &ghfetch.Transport{}})
 
-	syncSkills()                 // 物化 skills/<工具>/SKILL.md 到 exe 旁（内容无变化则跳过）
-	app.MaterializeMCP(exeDir()) // 物化内置的 work-tool-mcp.exe（同目录）
+	dir := app.AgentDir()
+	syncSkills(dir)         // 物化 skills/<工具>/SKILL.md（内容无变化则跳过）
+	app.MaterializeMCP(dir) // 物化内置的 work-tool-mcp.exe（同目录）
 
 	if len(os.Args) > 1 { // CLI 子命令（GUI 子系统下输出需重定向才可见，退出码与产物始终有效）
 		if err := runToolCLI(os.Args[1:]); err != nil {
@@ -50,21 +52,22 @@ func main() {
 		return
 	}
 
+	app.SetupLanguage()
+
 	// 无参数：启动图形界面（主窗口为工具启动器）
 	mygo.App.WhenReady(func() {
 		a := app.New()
 		a.SetIcon(iconPNG)
-		w := mygo.NewWindow(mygo.WindowOptions{
+		w := mygo.NewWindow(chrome.Frame(mygo.WindowOptions{
 			Title:     buildinfo.Name,
 			Width:     960,
 			Height:    640,
 			MinWidth:  760,
 			MinHeight: 520,
 			StateKey:  "main", // 记住窗口位置与大小
-			Frameless: true,   // 自绘标题栏（品牌 + 设置/最小化/关闭）
 			Vibrancy:  appearance.WindowVibrancy(),
 			Content:   ui.View(a.View),
-		})
+		}, app.LauncherBarHeight)) // 自绘标题栏（品牌 + 设置/最小化/关闭）
 		appearance.Track(w)
 		a.SetLauncher(w)
 	})
@@ -109,23 +112,9 @@ func usage() {
 	fmt.Println("  work_tool.exe version    显示版本")
 }
 
-// syncSkills 物化 skills 到 exe 旁（安装目录），供 Agent 扫描发现。
-func syncSkills() {
-	exe, err := os.Executable()
-	if err != nil {
-		return
-	}
-	dir := filepath.Join(filepath.Dir(exe), "skills")
-	if err := registry.SyncSkills(dir, buildinfo.Name, buildinfo.Version); err != nil {
+// syncSkills 物化 skills 到 dir 下，供 Agent 扫描发现。
+func syncSkills(dir string) {
+	if err := registry.SyncSkills(filepath.Join(dir, "skills"), buildinfo.Name, buildinfo.Version); err != nil {
 		log.Println("skills 同步失败:", err)
 	}
-}
-
-// exeDir 返回可执行文件所在目录（安装目录）。
-func exeDir() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return ""
-	}
-	return filepath.Dir(exe)
 }

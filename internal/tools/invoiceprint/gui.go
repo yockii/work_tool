@@ -18,6 +18,7 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"golang.org/x/image/draw"
 
+	"github.com/yockii/work_tool/internal/chrome"
 	"github.com/yockii/work_tool/internal/clipimg"
 	"github.com/yockii/work_tool/internal/printing"
 	"github.com/yockii/work_tool/internal/settings"
@@ -199,7 +200,7 @@ func (p *page) listColumn(c *ui.Context, t *ui.Theme, over bool) {
 			}
 			zone.Children(func() {
 				ui.Text(c, "把发票拖到这里").FontSize(14).Bold()
-				ui.Text(c, "或按 Ctrl+V 粘贴").FontSize(12).TextColor(t.TextMuted)
+				ui.Text(c, "或按 "+chrome.PasteHint()+" 粘贴").FontSize(12).TextColor(t.TextMuted)
 				ui.Text(c, "PDF 电子发票 · 发票照片 · 扫描件").FontSize(12).TextColor(t.TextMuted)
 			})
 		})

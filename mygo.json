@@ -6,6 +6,12 @@
   "copyright": "© 2026 yockii",
   "publisher": "yockii",
   "icon": "assets/icon-1024.png",
+  "macos": {
+    "infoPlist": {
+      "CFBundleDevelopmentRegion": "zh-Hans",
+      "CFBundleLocalizations": ["zh-Hans"]
+    }
+  },
   "updates": {
     "publicKey": "d9aSZr9JhMazMNUaIMoENrk6YBfmwHz409sOaoW8Nkw=",
     "github": "yockii/work_tool"
