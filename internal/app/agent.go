@@ -13,6 +13,7 @@ import (
 
 	"github.com/yockii/work_tool/internal/buildinfo"
 	"github.com/yockii/work_tool/internal/chrome"
+	"github.com/yockii/work_tool/internal/registry"
 )
 
 // agentPrompt 生成给 AI Agent 的接入说明：带本机真实的安装目录，
@@ -29,7 +30,7 @@ func agentPrompt(dir string) string {
 	fmt.Fprintf(&b, "   - 其它 MCP 宿主：{ \"mcpServers\": { \"work-tool\": { \"command\": %s } } }\n", cmdJSON)
 	fmt.Fprintf(&b, "2. 工具说明（Agent Skills）：%s\n", filepath.Join(dir, "skills"))
 	b.WriteString("   每个工具一个子目录、内含 SKILL.md，README.md 是总览；使用前请先读这些说明。\n")
-	fmt.Fprintf(&b, "3. 命令行（可选）：%s，子命令见各 SKILL.md。\n", filepath.Join(dir, "work_tool.exe"))
+	fmt.Fprintf(&b, "3. 命令行（可选）：%s，子命令见各 SKILL.md。\n", filepath.Join(dir, registry.CLIName(dir)))
 	b.WriteString("\n应用会自动更新，更新后上述目录里的 exe 与说明也会随之刷新，无需重新配置。")
 	return b.String()
 }

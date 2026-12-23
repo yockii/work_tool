@@ -85,6 +85,9 @@ claude mcp add work-tool -- "<安装目录>/work-tool-mcp.exe"
 
 ### CLI
 
+下面以 `work_tool.exe` 代称程序；实际文件名 Windows 安装版是 `办公小工具箱.exe`，Linux 是 `work-tool`
+（安装目录 `skills/` 里的说明会自动写成实际的名字）。
+
 ```bash
 work_tool.exe convert 图片1.jpg 图片2.png -o 输出.pdf
 # 顺序即页序；默认原图直出，--rectify 矫正拍照件、--enhance 背景压白；--append 追加到已有 PDF

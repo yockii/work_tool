@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/yockii/work_tool/internal/buildinfo"
 )
 
 func sample() []Tool {
@@ -64,5 +66,28 @@ func TestSyncSkills(t *testing.T) {
 	data, _ = os.ReadFile(p)
 	if !strings.Contains(string(data), "内容甲v2") {
 		t.Fatal("内容变化未同步")
+	}
+}
+
+// 说明里的命令行程序名要换成目录里实际的程序，Agent 照着调用才找得到。
+func TestSkillsUseRealCLIName(t *testing.T) {
+	old := registered
+	defer func() { registered = old }()
+	for _, exe := range []string{buildinfo.Name + ".exe", buildinfo.Slug, "work_tool.exe"} {
+		registered = []Tool{{Meta: Meta{ID: "x"}, SkillMD: "`work_tool.exe` 与 `work-tool-mcp.exe`\n<工具目录>/work_tool.exe convert"}}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, exe), nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := SyncSkills(filepath.Join(dir, "skills"), "测试箱", "1"); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := os.ReadFile(filepath.Join(dir, "skills", "x", "SKILL.md"))
+		if want := "`" + exe + "` 与 `work-tool-mcp.exe`\n<工具目录>/" + exe + " convert"; string(got) != want {
+			t.Errorf("%s: %q", exe, got)
+		}
+	}
+	if got := CLIName(t.TempDir()); got != "work_tool.exe" {
+		t.Errorf("找不到程序时 = %q", got)
 	}
 }

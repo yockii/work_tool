@@ -8,9 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/yockii/work_tool/internal/buildinfo"
 )
 
 // Meta 是工具在主界面入口卡片上展示的信息。
@@ -72,10 +75,26 @@ func All() []Tool {
 	return registered
 }
 
+// docCLIName 是各 skill.md 里命令行程序的通称，物化时换成实际的文件名。
+const docCLIName = "work_tool.exe"
+
+// CLIName 返回 dir 里命令行程序的实际文件名：Windows 安装版用应用名，Linux 用
+// slug，macOS 是指向应用的 work_tool.exe 链接。按目录里实际有的文件判断，这样
+// 图形程序与 MCP 服务端（两者都会物化说明）得到的结果一致。都没有时返回通称。
+func CLIName(dir string) string {
+	for _, name := range []string{buildinfo.Name + ".exe", buildinfo.Slug} {
+		if fi, err := os.Stat(filepath.Join(dir, name)); err == nil && !fi.IsDir() {
+			return name
+		}
+	}
+	return docCLIName
+}
+
 // SyncSkills 把全部工具的 SKILL.md 物化到 dir/<工具ID>/SKILL.md，
 // 并生成汇总的 README.md。内容与磁盘一致时跳过（幂等）。
 // 应用每次启动调用它：自更新后新版本的 SKILL 内容会自动刷新到磁盘，
 // agent 扫描该目录即可发现最新能力。appName/version 用于汇总头。
+// 说明里的命令行程序名按上级目录里实际的程序替换（见 CLIName）。
 func SyncSkills(dir, appName, version string) error {
 	readme := "# " + appName + " — Agent Skills\n\n" +
 		"本目录由应用在启动时自动同步（当前版本 " + version + "）。\n" +
@@ -83,6 +102,7 @@ func SyncSkills(dir, appName, version string) error {
 		"新增的 MCP tools 与 CLI 子命令也会随之出现。\n" +
 		"建议每次任务开始时重新读取本目录，不要长期缓存副本。\n\n" +
 		"## 工具清单\n"
+	cli := CLIName(filepath.Dir(dir))
 	for _, t := range registered {
 		if t.SkillMD == "" {
 			continue
@@ -92,8 +112,9 @@ func SyncSkills(dir, appName, version string) error {
 			return err
 		}
 		path := filepath.Join(sub, "SKILL.md")
-		if cur, err := os.ReadFile(path); err != nil || string(cur) != t.SkillMD {
-			if err := os.WriteFile(path, []byte(t.SkillMD), 0o644); err != nil {
+		md := strings.ReplaceAll(t.SkillMD, docCLIName, cli)
+		if cur, err := os.ReadFile(path); err != nil || string(cur) != md {
+			if err := os.WriteFile(path, []byte(md), 0o644); err != nil {
 				return err
 			}
 		}

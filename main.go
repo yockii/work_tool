@@ -102,14 +102,15 @@ func runToolCLI(args []string) error {
 
 func usage() {
 	fmt.Println(buildinfo.Name, buildinfo.Version)
+	cli := registry.CLIName(app.AgentDir())
 	fmt.Println("用法:")
-	fmt.Println("  work_tool.exe            启动图形界面")
+	fmt.Println(" ", cli, "           启动图形界面")
 	for _, t := range registry.All() {
 		for _, cmd := range t.CLI {
-			fmt.Println("  work_tool.exe", cmd.Usage)
+			fmt.Println(" ", cli, cmd.Usage)
 		}
 	}
-	fmt.Println("  work_tool.exe version    显示版本")
+	fmt.Println(" ", cli, "version    显示版本")
 }
 
 // syncSkills 物化 skills 到 dir 下，供 Agent 扫描发现。

@@ -87,7 +87,7 @@ func runConvertCLI(args []string) error {
 		case "--append", "-a":
 			appendMode = true
 		case "-h", "--help":
-			fmt.Println("用法: work_tool.exe convert 图片... -o 输出.pdf [--rectify 矫正拍照件] [--enhance 背景压白] [--rotate 90|180|270] [--append 追加]")
+			fmt.Println("用法: convert 图片... -o 输出.pdf [--rectify 矫正拍照件] [--enhance 背景压白] [--rotate 90|180|270] [--append 追加]")
 			return nil
 		default:
 			if strings.HasPrefix(a, "-") {
