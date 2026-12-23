@@ -2,3 +2,6 @@
 dist/
 skills/
 SHA256SUMS
+
+# 宣传片成片与源工程（只留本地）
+/promo/
