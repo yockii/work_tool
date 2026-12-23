@@ -1,0 +1,67 @@
+name: Build
+
+# 构建一组平台并上传到标签对应的 Release（由 release.yml 调用）。
+# Release 不存在时建成草稿；已经发布时直接往里补文件。
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: 运行器
+        required: true
+        type: string
+      platform:
+        description: 逗号分隔的 GOOS/GOARCH
+        required: true
+        type: string
+    secrets:
+      MYGO_UPDATER_PRIVATE_KEY:
+        required: true
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+      PLATFORM: ${{ inputs.platform }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # 逐个平台构建：先构建该平台的 MCP 服务端（控制台子系统，纯 Go 可交叉编译）
+      # 放进 GUI 的嵌入资源，再由 mygo build 打包上传。嵌入资源是同一个文件，
+      # 所以一个 job 里有多个平台（macOS 两种芯片）时不能合在一次构建里
+      - name: Build and upload
+        shell: bash
+        run: |
+          for p in ${PLATFORM//,/ }; do
+            echo "== $p"
+            GOOS="${p%/*}" GOARCH="${p#*/}" go build -trimpath -ldflags "-s -w" \
+              -o internal/app/assets/work-tool-mcp.exe ./cmd/work-tool-mcp
+            go tool mygo build -platform "$p" -version "$TAG" -upload
+          done
+
+      # 独立的 MCP 服务端资产（供不装 GUI、只要 MCP 的场景直下），
+      # 并把它的校验值并入 SHA256SUMS
+      - name: Upload standalone MCP server
+        shell: bash
+        run: |
+          for p in ${PLATFORM//,/ }; do
+            os="${p%/*}"
+            arch="${p#*/}"
+            ext=""; [ "$os" = "windows" ] && ext=".exe"
+            f="work-tool-mcp-${TAG}-${os}-${arch}${ext}"
+            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "$f" ./cmd/work-tool-mcp
+            gh release upload "$TAG" "$f" --repo yockii/work_tool --clobber
+            sha="$(sha256sum "$f" | cut -d' ' -f1)"
+            rm -f SHA256SUMS
+            gh release download "$TAG" --repo yockii/work_tool \
+              --pattern "SHA256SUMS" --output SHA256SUMS 2>/dev/null || true
+            { grep -vF "$f" SHA256SUMS 2>/dev/null || true; echo "$sha  $f"; } > SHA256SUMS.new
+            mv SHA256SUMS.new SHA256SUMS
+            gh release upload "$TAG" SHA256SUMS --repo yockii/work_tool --clobber
+          done

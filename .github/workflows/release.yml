@@ -1,7 +1,9 @@
 name: Release
 
-# 推送 v* 标签时：mygo build 签名构建各平台产物并 -upload 到草稿 Release，
-# 全部平台成功后发布（发布后安装版应用即可通过更新通道收到新版本）。
+# 推送 v* 标签时：mygo build 签名构建各平台产物并 -upload 到草稿 Release。
+# Windows 与 Linux 都成功后就发布（发布后安装版应用即可通过更新通道收到新版本）；
+# macOS 不等：GitHub 的 macOS 运行器经常排不到，构建好后再补进同一个 Release。
+# macOS 任务因排不到机器被取消时，用 gh run rerun --failed 重跑即可，不影响已发布的平台。
 on:
   push:
     tags: ["v*"]
@@ -17,55 +19,21 @@ jobs:
         include:
           - { os: windows-latest, platform: windows/amd64 }
           - { os: ubuntu-latest,  platform: linux/amd64 }
-          # 两个 macOS 目标合并在一个 job：双 job 同时排队曾因等不到
-          # macOS 运行器被取消（15 分钟后 cancelled）
-          - { os: macos-latest,   platform: "darwin/arm64,darwin/amd64" }
-    runs-on: ${{ matrix.os }}
-    env:
-      GH_TOKEN: ${{ github.token }}
+    uses: ./.github/workflows/build.yml
+    with:
+      os: ${{ matrix.os }}
+      platform: ${{ matrix.platform }}
+    secrets:
       MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-      PLATFORM: ${{ matrix.platform }}
-      TAG: ${{ github.ref_name }}
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      # 逐个平台构建：先构建该平台的 MCP 服务端（控制台子系统，纯 Go 可交叉编译）
-      # 放进 GUI 的嵌入资源，再由 mygo build 打包上传。嵌入资源是同一个文件，
-      # 所以一个 job 里有多个平台（macOS 两种芯片）时不能合在一次构建里
-      - name: Build and upload
-        shell: bash
-        run: |
-          for p in ${PLATFORM//,/ }; do
-            echo "== $p"
-            GOOS="${p%/*}" GOARCH="${p#*/}" go build -trimpath -ldflags "-s -w" \
-              -o internal/app/assets/work-tool-mcp.exe ./cmd/work-tool-mcp
-            go tool mygo build -platform "$p" -version "$TAG" -upload
-          done
-
-      # 独立的 MCP 服务端资产（供不装 GUI、只要 MCP 的场景直下），
-      # 并把它的校验值并入 SHA256SUMS
-      - name: Upload standalone MCP server
-        shell: bash
-        run: |
-          for p in ${PLATFORM//,/ }; do
-            os="${p%/*}"
-            arch="${p#*/}"
-            ext=""; [ "$os" = "windows" ] && ext=".exe"
-            f="work-tool-mcp-${TAG}-${os}-${arch}${ext}"
-            GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "$f" ./cmd/work-tool-mcp
-            gh release upload "$TAG" "$f" --repo yockii/work_tool --clobber
-            sha="$(sha256sum "$f" | cut -d' ' -f1)"
-            rm -f SHA256SUMS
-            gh release download "$TAG" --repo yockii/work_tool \
-              --pattern "SHA256SUMS" --output SHA256SUMS 2>/dev/null || true
-            { grep -vF "$f" SHA256SUMS 2>/dev/null || true; echo "$sha  $f"; } > SHA256SUMS.new
-            mv SHA256SUMS.new SHA256SUMS
-            gh release upload "$TAG" SHA256SUMS --repo yockii/work_tool --clobber
-          done
+  # 两种芯片合在一个任务里：只需排到一台机器
+  macos:
+    uses: ./.github/workflows/build.yml
+    with:
+      os: macos-latest
+      platform: darwin/arm64,darwin/amd64
+    secrets:
+      MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
 
   publish:
     needs: build
