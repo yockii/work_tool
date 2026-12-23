@@ -54,4 +54,21 @@ func TestPasteShortcut(t *testing.T) {
 	if p.status != clipimg.ErrEmpty.Error() {
 		t.Fatalf("空剪贴板状态 = %q", p.status)
 	}
+
+	// 导出完成后可一键开始下一批
+	p.exported, p.status = true, "已导出：图片.pdf"
+	tt.Frame()
+	tt.Frame()
+	if dir := os.Getenv("WORK_TOOL_SHOT_DIR"); dir != "" {
+		f, _ := os.Create(filepath.Join(dir, "img-next.png"))
+		png.Encode(f, tt.Image())
+		f.Close()
+	}
+	if err := tt.Click("清空，处理下一批"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if len(p.items) != 0 || p.exported || p.status != "" {
+		t.Fatalf("清空后仍有残留: %d 张 %v %q", len(p.items), p.exported, p.status)
+	}
 }

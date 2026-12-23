@@ -3,6 +3,7 @@ package batchprint
 import (
 	"image/png"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -166,5 +167,54 @@ func TestWorksheetPicker(t *testing.T) {
 	click("全选")
 	if !it.printable() || it.doc().Schemes[0].Worksheets != nil {
 		t.Error("全选后应可打印全部")
+	}
+}
+
+// 打印完成后底部给出「下一批」：全部打完时清空；有失败或新加的只移除已打印的。
+func TestNextBatch(t *testing.T) {
+	p := newPage()
+	p.printers = []printing.Printer{{Name: "EPSON WF-C5790 Series", Default: true}}
+	p.printerSel = "EPSON WF-C5790 Series（默认）"
+	add := func(id int, st itemState) {
+		it := &item{id: id, name: "报价.pdf", kind: kindPDF, scale: scaleNames[0], state: st, prep: Prepared{Count: 1}}
+		it.addScheme(id+100, DefaultScheme())
+		p.items = append(p.items, it)
+	}
+	add(1, stDone)
+	add(2, stFailed)
+	add(3, stDone)
+	p.sel, p.status = 2, "2 个文件已发送，1 个失败（点选查看原因）"
+	const w = 880
+	tt := ui.NewTester(p.View, w, 620)
+	tt.Frame()
+	if dir := os.Getenv("WORK_TOOL_SHOT_DIR"); dir != "" {
+		f, _ := os.Create(filepath.Join(dir, "bp-next.png"))
+		png.Encode(f, tt.Image())
+		f.Close()
+	}
+	if r, ok := tt.Find("开始打印（3 份）"); !ok || r.X+r.W > w {
+		t.Errorf("底部按钮超出窗口: %+v %v", r, ok)
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Frame()
+	}
+	click("移除已打印的 2 个")
+	if len(p.items) != 1 || p.items[0].id != 2 || p.sel != 0 {
+		t.Fatalf("应只留下失败的: %d 个，选中 %d", len(p.items), p.sel)
+	}
+	if _, ok := tt.Find("清空，打印下一批"); ok {
+		t.Error("没有已打印的文件时不应出现")
+	}
+	p.items[0].state = stDone
+	tt.Frame()
+	tt.Frame()
+	click("清空，打印下一批")
+	if len(p.items) != 0 || p.sel != -1 || p.status != "" {
+		t.Errorf("清空后: %d 个，选中 %d，%q", len(p.items), p.sel, p.status)
 	}
 }

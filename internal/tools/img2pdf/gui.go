@@ -65,6 +65,7 @@ type page struct {
 	items     []*item
 	pending   []func() // 构建期间攒下的状态变更，下一帧构建前统一执行
 	exporting bool
+	exported  bool // 列表里的图片已导出，提示可以开始下一批
 	status    string
 	// enhanceAll 是「全部压白」：勾选时列表里与之后加入的图片都开启扫描增强
 	enhanceAll bool
@@ -117,10 +118,7 @@ func (p *page) View(c *ui.Context) {
 				p.later(p.paste)
 			}
 			if ui.Button(c.Key("clear"), "清空").Disabled(len(p.items) == 0 || p.exporting).Clicked() {
-				p.later(func() {
-					p.items = nil
-					p.status = ""
-				})
+				p.later(p.clear)
 			}
 			ui.Textf(c, "共 %d 张", len(p.items)).TextColor(t.TextMuted)
 			if ui.Checkbox(c.Key("enhall"), &p.enhanceAll, "全部压白").
@@ -137,6 +135,11 @@ func (p *page) View(c *ui.Context) {
 		// 底部栏：状态信息在左，导出按钮靠右
 		ui.Row(c).Gap(12).Children(func() {
 			ui.Text(c, p.status).FontSize(12).TextColor(t.TextMuted).Wrap().Grow(1)
+			if p.exported && !p.exporting && len(p.items) > 0 {
+				if ui.Button(c.Key("next"), "清空，处理下一批").Clicked() {
+					p.later(p.clear)
+				}
+			}
 			if ui.PrimaryButton(c.Key("export"), p.exportLabel()).
 				Disabled(len(p.items) == 0 || p.exporting).Clicked() {
 				p.later(p.export)
@@ -144,6 +147,8 @@ func (p *page) View(c *ui.Context) {
 		})
 	})
 }
+
+func (p *page) clear() { p.items, p.status, p.exported = nil, "", false }
 
 // dropZone 是接收文件拖入的区域。
 func (p *page) dropZone(c *ui.Context) {
@@ -285,7 +290,7 @@ func (p *page) addFiles(paths []string) {
 		it.enhance = p.enhanceAll
 	}
 	p.items = append(p.items, fresh...)
-	p.status = ""
+	p.status, p.exported = "", false
 	for _, it := range fresh {
 		go func() {
 			p.prepare(it)
@@ -479,7 +484,7 @@ func (p *page) export() {
 				})
 			},
 		})
-		p.exporting = false
+		p.exporting, p.exported = false, err == nil
 		for i, rep := range reports {
 			if rep.Err != "" && failHint == "" {
 				failHint = fmt.Sprintf("；第 %d 张矫正失败已用原图", i+1)

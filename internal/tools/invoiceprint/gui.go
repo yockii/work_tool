@@ -70,6 +70,7 @@ type page struct {
 	tmpDir     string
 
 	busy   bool // 正在打印/导出
+	done   bool // 列表里的发票已打印或导出，提示可以开始下一批
 	status string
 }
 
@@ -161,7 +162,7 @@ func (p *page) View(c *ui.Context) {
 				p.later(p.paste)
 			}
 			if ui.Button(c.Key("clear"), "清空").Disabled(len(p.items) == 0 || p.busy).Clicked() {
-				p.later(func() { p.items = nil; p.status = "" })
+				p.later(p.clear)
 			}
 			ui.Text(c, p.countLabel()).FontSize(12).TextColor(t.TextMuted)
 		})
@@ -171,10 +172,19 @@ func (p *page) View(c *ui.Context) {
 			p.settingsColumn(c, t)
 		})
 		if p.status != "" {
-			ui.Text(c, p.status).FontSize(12).TextColor(t.TextMuted).Wrap()
+			ui.Row(c.Key("bottom")).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, p.status).FontSize(12).TextColor(t.TextMuted).Wrap().Grow(1).Basis(0)
+				if p.done && !p.busy && len(p.items) > 0 {
+					if ui.Button(c.Key("next"), "清空，处理下一批").Clicked() {
+						p.later(p.clear)
+					}
+				}
+			})
 		}
 	})
 }
+
+func (p *page) clear() { p.items, p.sheet, p.status, p.done = nil, 0, "", false }
 
 func (p *page) countLabel() string {
 	if len(p.items) == 0 {
@@ -521,6 +531,9 @@ func (p *page) addFiles(paths []string) {
 	}
 	p.items = append(p.items, fresh...)
 	p.status = ""
+	if len(fresh) > 0 {
+		p.done = false
+	}
 	if skipped > 0 {
 		p.status = fmt.Sprintf("已跳过 %d 个不支持的文件（只支持 PDF 与图片）", skipped)
 	}
@@ -680,7 +693,7 @@ func (p *page) print() {
 		if err != nil {
 			msg = "打印失败：" + err.Error()
 		}
-		p.later(func() { p.busy = false; p.status = msg })
+		p.later(func() { p.busy, p.done, p.status = false, err == nil, msg })
 		p.invalidate()
 	}()
 }
@@ -728,7 +741,7 @@ func (p *page) export() {
 		if err != nil {
 			msg = "导出失败：" + err.Error()
 		}
-		p.later(func() { p.busy = false; p.status = msg })
+		p.later(func() { p.busy, p.done, p.status = false, err == nil, msg })
 		p.invalidate()
 	}()
 }

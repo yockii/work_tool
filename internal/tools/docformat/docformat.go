@@ -70,9 +70,11 @@ func loadConfig() config {
 	return c
 }
 
+// reusable 只留下一份文件还能用的内容；发文字号、签发人、密级等每份都不同，不沿用。
+func (f Fields) reusable() Fields { return Fields{Org: f.Org, Issuer: f.Issuer, CC: f.CC} }
+
 func (c config) save() {
-	// 每份文件都不同的内容不记
-	c.Fields = Fields{Org: c.Fields.Org, Issuer: c.Fields.Issuer, CC: c.Fields.CC}
+	c.Fields = c.Fields.reusable()
 	if data, err := json.Marshal(c); err == nil {
 		_ = settings.Update(func(s *settings.Config) { s.DocFormat = data })
 	}

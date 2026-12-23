@@ -190,6 +190,33 @@ func (p *page) remove(i int) {
 	p.mode = modeParas
 }
 
+func (p *page) clear() {
+	p.items, p.sel, p.mode, p.fields = nil, -1, modeParas, p.fields.reusable()
+	p.setStatus("", false)
+}
+
+func (p *page) savedCount() (n int) {
+	for _, it := range p.items {
+		if it.state == stSaved {
+			n++
+		}
+	}
+	return n
+}
+
+// removeSaved 移除已排版的文件，留下失败的与新加的。
+func (p *page) removeSaved() {
+	rest := slices.DeleteFunc(p.items, func(it *item) bool { return it.state == stSaved })
+	p.clear()
+	if len(rest) == 0 {
+		return
+	}
+	p.items, p.sel = rest, 0
+	if len(rest) == 1 && rest[0].doc != nil {
+		p.fields = fillFields(p.fields, rest[0].doc)
+	}
+}
+
 func (p *page) pick() {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Title: "选择 Word 文档", Multiple: true,
 		Filters: []mygo.FileFilter{{Name: "Word 文档", Extensions: []string{"docx", "doc", "wps", "rtf", "odt", "docm", "dotx", "dot", "wpt"}}}})
@@ -460,7 +487,7 @@ func (p *page) leftColumn(c *ui.Context, t *ui.Theme) {
 				p.later(p.pick)
 			}
 			if ui.Button(c.Key("clear"), "清空").Disabled(p.busy || len(p.items) == 0).Clicked() {
-				p.later(func() { p.items, p.sel, p.mode = nil, -1, modeParas; p.setStatus("", false) })
+				p.later(p.clear)
 			}
 		})
 		ui.Scroll(c.Key("opts")).Grow(1).Children(func() {
@@ -792,6 +819,15 @@ func (p *page) bottomBar(c *ui.Context, t *ui.Theme) {
 		}
 		if p.mode == modeEdit {
 			return
+		}
+		if n := p.savedCount(); n > 0 && !p.busy {
+			next := "清空，排下一批"
+			if n < len(p.items) {
+				next = fmt.Sprintf("移除已排版的 %d 个", n)
+			}
+			if ui.Button(c.Key("next"), next).Clicked() {
+				p.later(p.removeSaved)
+			}
 		}
 		label := "排版并保存"
 		if n := p.ready(); n > 1 {

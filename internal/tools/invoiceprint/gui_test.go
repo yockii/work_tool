@@ -1,6 +1,9 @@
 package invoiceprint
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -65,5 +68,33 @@ func TestPageFlow(t *testing.T) {
 	}
 	if _, ok := tt.Find("第 1 / 2 张 · 2 页发票 · A4 横向"); !ok {
 		t.Error("缺少翻页信息")
+	}
+
+	// 完成后可一键清空；加入新发票后提示收起
+	p.done, p.status = true, "已发送到「测试打印机」：2 张纸 × 1 份"
+	tt.Frame()
+	tt.Frame()
+	if dir := os.Getenv("WORK_TOOL_SHOT_DIR"); dir != "" {
+		f, _ := os.Create(filepath.Join(dir, "inv-next.png"))
+		png.Encode(f, tt.Image())
+		f.Close()
+	}
+	for _, label := range []string{"清空，处理下一批", "导出 PDF"} {
+		if r, ok := tt.Find(label); !ok || r.Y+r.H > h || r.X+r.W > w {
+			t.Errorf("完成后「%s」不在可见范围: %+v %v", label, r, ok)
+		}
+	}
+	if err := tt.Click("清空，处理下一批"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if len(p.items) != 0 || p.done || p.status != "" || p.cur != nil {
+		t.Errorf("清空后仍有残留: %d 份 %v %q", len(p.items), p.done, p.status)
+	}
+	p.items, p.done = []*item{{id: 99, path: "旧.pdf", pdf: true}}, true
+	p.addFiles([]string{photo})
+	if p.done {
+		t.Error("加入新发票后不应再提示下一批")
 	}
 }

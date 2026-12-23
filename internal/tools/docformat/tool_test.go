@@ -248,6 +248,26 @@ func TestPageFlow(t *testing.T) {
 		t.Error("原文件不应改动")
 	}
 
+	// 下一批：移除已排版的，只对这份文件有效的发文字号不能带到下一份
+	shot("df-done.png")
+	if r, ok := tt.Find("排版并保存"); !ok || r.X+r.W > 880 {
+		t.Errorf("完成后底部按钮超出窗口: %+v %v", r, ok)
+	}
+	p.later(func() { p.items = append(p.items, &item{id: 99, name: "新.docx", cur: -1}) })
+	tt.Frame()
+	tt.Frame()
+	click("移除已排版的 1 个")
+	if len(p.items) != 1 || p.items[0].id != 99 || p.sel != 0 {
+		t.Errorf("应只留下新加的: %d 个，选中 %d", len(p.items), p.sel)
+	}
+	p.later(func() { p.items[0].state = stSaved })
+	tt.Frame()
+	tt.Frame()
+	click("清空，排下一批")
+	if len(p.items) != 0 || p.sel != -1 || p.fields.Number != "" || p.fields.Org != "某某公司文件" {
+		t.Errorf("清空后: %d 个 %+v", len(p.items), p.fields)
+	}
+
 	// 自定义模板
 	click("修改")
 	shot("df-edit.png")

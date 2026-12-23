@@ -291,7 +291,7 @@ func (p *page) View(c *ui.Context) {
 				p.later(p.pickDir)
 			}
 			if ui.Button(c.Key("clear"), "清空").Disabled(len(p.items) == 0 || p.busy).Clicked() {
-				p.later(func() { p.items, p.sel, p.status = nil, -1, "" })
+				p.later(p.clear)
 			}
 			ui.Text(c, p.countLabel()).FontSize(12).TextColor(t.TextMuted).Grow(1).SingleLine()
 		})
@@ -680,6 +680,15 @@ func (p *page) bottomBar(c *ui.Context, t *ui.Theme) {
 				p.cancel()
 			}
 		}
+		if n := p.doneCount(); n > 0 && !p.busy {
+			label := "清空，打印下一批"
+			if n < len(p.items) {
+				label = fmt.Sprintf("移除已打印的 %d 个", n)
+			}
+			if ui.Button(c.Key("next"), label).Tooltip("已打印的文件留在列表里，再点打印会重复打印").Clicked() {
+				p.later(p.removeDone)
+			}
+		}
 		if ui.PrimaryButton(c.Key("print"), p.printLabel()).Disabled(!p.canPrint()).Clicked() {
 			p.later(p.printAll)
 		}
@@ -923,6 +932,27 @@ func (p *page) remove(i int) {
 	p.sel = slices.Index(p.items, sel)
 	if p.sel < 0 && len(p.items) > 0 {
 		p.sel = min(i, len(p.items)-1)
+	}
+}
+
+func (p *page) clear() { p.items, p.sel, p.status = nil, -1, "" }
+
+func (p *page) doneCount() (n int) {
+	for _, it := range p.items {
+		if it.state == stDone {
+			n++
+		}
+	}
+	return n
+}
+
+// removeDone 移除已打印的文件，留下失败的与新加的。
+func (p *page) removeDone() {
+	sel := p.selected()
+	p.items = slices.DeleteFunc(p.items, func(it *item) bool { return it.state == stDone })
+	p.sel, p.status = slices.Index(p.items, sel), ""
+	if p.sel < 0 && len(p.items) > 0 {
+		p.sel = 0
 	}
 }
 
