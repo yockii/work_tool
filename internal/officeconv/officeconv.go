@@ -347,6 +347,9 @@ func libreConvert(ctx context.Context, bin, src, dst string) error {
 	}
 	cmd := exec.CommandContext(ctx, bin, "-env:UserInstallation=file://"+profile,
 		"--headless", "--norestore", "--nologo", "--nodefault", "--convert-to", format, "--outdir", outDir, src)
+	// 转换用不到打印机。不关掉的话它会去连默认打印机，网络打印机较慢时
+	// 会弹出「正在等待打印机连接…」
+	cmd.Env = append(os.Environ(), "SAL_DISABLE_PRINTERLIST=1", "SAL_DISABLE_DEFAULTPRINTER=1")
 	hideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	res := filepath.Join(outDir, strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))+"."+format)
