@@ -440,12 +440,12 @@ func ReadImage(img image.Image) (string, error) {
 }
 
 // InvoiceQR 是发票二维码解析后的字段（按税务总局 QR 规范）。
-// 数电票实测：第 2 段=蓝字标识 31，第 3 段（发票代码）与第 7 段（校验码）为空，
+// 数电票实测：第 2 段=31（专票）或 32（普票），第 3 段（发票代码）与第 7 段（校验码）为空，
 // 第 5 段金额在数电票里是价税合计（与 XML TotaltaxIncludedAmount 一致）。
 type InvoiceQR struct {
 	Raw         string // 原始内容
 	Version     string // 第 1 段：版本号（01）
-	Kind        string // 第 2 段：票种代码（老票 01 专票/04 普票/10 电子普票；数电票 31=蓝字）
+	Kind        string // 第 2 段：票种代码，见 kindNames
 	InvoiceCode string // 第 3 段：发票代码（老票有，数电票为空）
 	Number      string // 第 4 段：发票号码（数电票 20 位）
 	Amount      string // 第 5 段：金额（老票=不含税，数电票=价税合计）
@@ -455,19 +455,43 @@ type InvoiceQR struct {
 	IsInvoice   bool   // 是否符合发票 QR 格式（≥6 段且号码段为数字）
 }
 
-// KindName 票种代码的可读名称（未知代码原样返回）。
+// kindNames 是票种代码对照。31、32、61 有真票二维码印证，其余取自多家发票查验
+// 接口的文档（税务总局没有公开的代码表）。83 各家说法不一（机动车销售统一发票或
+// 铁路电子客票），不收录，按未知代码显示。
+var kindNames = map[string]string{
+	"01": "增值税专用发票",
+	"02": "货物运输业增值税专用发票",
+	"03": "机动车销售统一发票",
+	"04": "增值税普通发票",
+	"08": "增值税电子专用发票",
+	"10": "增值税电子普通发票",
+	"11": "增值税普通发票（卷票）",
+	"14": "增值税普通发票（通行费）",
+	"15": "二手车销售统一发票",
+	"20": "增值税电子专用发票",
+	"31": "数电发票（增值税专用发票）",
+	"32": "数电发票（普通发票）",
+	"51": "数电发票（铁路电子客票）",
+	"61": "数电发票（航空运输电子客票行程单）",
+	"72": "数电发票（通行费发票）",
+	"84": "数电发票（二手车销售统一发票）",
+	"85": "数电纸质发票（增值税专用发票）",
+	"86": "数电纸质发票（普通发票）",
+	"87": "数电发票（通行费发票）",
+}
+
+// KindName 票种代码的可读名称；不认识的代码说明是代码，不猜票种。
 func (q InvoiceQR) KindName() string {
-	switch q.Kind {
-	case "01":
-		return "增值税专用发票"
-	case "04":
-		return "增值税普通发票"
-	case "10":
-		return "增值税电子普通发票"
-	case "31":
-		return "数电发票（蓝字）"
+	if name, ok := kindNames[q.Kind]; ok {
+		return name
 	}
-	return q.Kind
+	switch {
+	case q.Kind == "":
+		return "未知票种"
+	case len(q.Number) == 20: // 只有数电票的号码是 20 位
+		return "数电发票（票种代码 " + q.Kind + "）"
+	}
+	return "未知票种（代码 " + q.Kind + "）"
 }
 
 // DateFormatted 开票日期格式化（YYYYMMDD → YYYY-MM-DD）。

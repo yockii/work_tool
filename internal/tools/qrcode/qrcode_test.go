@@ -31,8 +31,26 @@ func TestParseInvoiceQR(t *testing.T) {
 		t.Fatalf("校验字符: %s", q.Extra)
 	}
 	// 票种名称
-	if q.KindName() != "数电发票（蓝字）" {
+	if q.KindName() != "数电发票（增值税专用发票）" {
 		t.Fatalf("票种名: %s", q.KindName())
+	}
+}
+
+// 票种名称：不认识或说法不一的代码不猜，也不能只显示一个数字。
+func TestKindName(t *testing.T) {
+	const digital = "26527000000156074907"
+	for _, c := range []struct{ kind, number, want string }{
+		{"32", digital, "数电发票（普通发票）"},
+		{"61", digital, "数电发票（航空运输电子客票行程单）"},
+		{"08", "01963246", "增值税电子专用发票"},
+		{"83", digital, "数电发票（票种代码 83）"},
+		{"99", "01963246", "未知票种（代码 99）"},
+		{"", "01963246", "未知票种"},
+	} {
+		q := ParseInvoiceQR("01," + c.kind + ",," + c.number + ",112,20260215,,74AE")
+		if !q.IsInvoice || q.KindName() != c.want {
+			t.Errorf("%q: %v %s，应为 %s", c.kind, q.IsInvoice, q.KindName(), c.want)
+		}
 	}
 }
 
