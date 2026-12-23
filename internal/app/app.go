@@ -151,6 +151,9 @@ func (a *App) createTray() {
 		return
 	}
 	a.tray = tray
+	// 退出（含更新后重启）前主动移除图标：框架不会代劳，Windows 会把它留在
+	// 任务栏上，鼠标移过去才消失，重启后就成了两个图标
+	mygo.App.OnQuit(tray.Destroy)
 	_ = tray.SetIcon(a.trayIcon())
 	tray.SetToolTip(buildinfo.Name)
 	_ = tray.OnClick(func() { a.showLauncher() })
