@@ -52,15 +52,17 @@ jobs:
           done
           zip -qr skills.zip skills
 
-      # 各平台同时更新校验清单时，后写的可能盖掉先写的几行：发布前按实际文件重算一遍
+      # 各平台同时更新校验清单时，后写的可能盖掉先写的几行：发布前按实际文件重算一遍。
+      # 下载到一个临时目录：仓库根目录本来就有 assets/（图标），不能用这个名字，也别混进去
       - name: Rebuild checksums
         run: |
-          mkdir assets && cd assets
+          dir="$(mktemp -d)"
+          cd "$dir"
           gh release download "${{ github.ref_name }}" --repo yockii/work_tool
           rm -f SHA256SUMS skills.zip update-*.json
-          sha256sum * > ../SHA256SUMS
-          cat ../SHA256SUMS
-          gh release upload "${{ github.ref_name }}" ../SHA256SUMS --repo yockii/work_tool --clobber
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release upload "${{ github.ref_name }}" SHA256SUMS --repo yockii/work_tool --clobber
 
       - name: Publish draft release
         run: |
