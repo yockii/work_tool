@@ -19,6 +19,7 @@ import (
 	"github.com/yockii/work_tool/internal/chrome"
 	"github.com/yockii/work_tool/internal/clipimg"
 	"github.com/yockii/work_tool/internal/docscan"
+	"github.com/yockii/work_tool/internal/uiutil"
 )
 
 // item 是列表里的一张图片。
@@ -806,7 +807,7 @@ func (pw *imageEditor) stageInput(ev ui.InputEvent) bool {
 func (pw *imageEditor) viewInput(ev ui.InputEvent) bool {
 	switch ev.Kind {
 	case ui.InputScroll:
-		pw.viewZoomAt(float64(ev.X), float64(ev.Y), math.Exp(float64(ev.DY)*0.004))
+		pw.viewZoomAt(float64(ev.X), float64(ev.Y), uiutil.WheelZoom(ev.DY)) // 与截图面板同一手感：向前滚放大
 		return true
 	case ui.InputPointerDown:
 		if ev.Button == 0 {
@@ -834,7 +835,7 @@ func (pw *imageEditor) viewInput(ev ui.InputEvent) bool {
 func (pw *imageEditor) cropInput(ev ui.InputEvent) bool {
 	switch ev.Kind {
 	case ui.InputScroll:
-		pw.viewZoomAt(float64(ev.X), float64(ev.Y), math.Exp(float64(ev.DY)*0.004))
+		pw.viewZoomAt(float64(ev.X), float64(ev.Y), uiutil.WheelZoom(ev.DY))
 		return true
 	case ui.InputPointerDown:
 		if ev.Button == 0 {
@@ -902,7 +903,7 @@ func (pw *imageEditor) adjustInput(ev ui.InputEvent) bool {
 			return true
 		}
 	case ui.InputScroll:
-		pw.zoomAt(float64(ev.X), float64(ev.Y), math.Exp(float64(ev.DY)*0.004))
+		pw.zoomAt(float64(ev.X), float64(ev.Y), uiutil.WheelZoom(ev.DY))
 		return true
 	}
 	return false
