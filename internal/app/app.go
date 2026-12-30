@@ -49,6 +49,8 @@ type App struct {
 	settingsWin *settingsWindow // 设置窗口；nil 未打开
 	updateWin   *updateWindow   // 更新进度窗口；nil 未打开
 	ball        *floatBall      // 桌面悬浮球；nil 未显示
+	// hotkeyErrors 是没能登记的全局热键（多半被别的程序占了），设置里提示
+	hotkeyErrors []string
 	// agentCopiedAt 是上次复制 Agent 接入说明的时间（显示「已复制」提示）
 	agentCopiedAt time.Time
 	pending       []func() // 构建期攒下的操作（开窗等），下一帧 View 开头执行
@@ -115,6 +117,8 @@ func (a *App) SetLauncher(w *mygo.Window) {
 	w.OnClosed(func() { a.hideFloatBall() })
 
 	a.createTray()
+	a.installHooks()
+	a.registerHotkeys()
 	a.handleDock()
 	if !a.cfg.HideFloatBall {
 		a.showFloatBall()
@@ -138,7 +142,7 @@ func (a *App) createTray() {
 	tray.SetMenu(mygo.NewMenu(a.menuItems()))
 }
 
-// menuItems 托盘共用的菜单项：主窗口、各工具、检查更新、设置、退出。
+// menuItems 托盘共用的菜单项：主窗口、各工具、快捷动作、检查更新、设置、退出。
 func (a *App) menuItems() []*mygo.MenuItem {
 	items := []*mygo.MenuItem{
 		{ID: "open", Label: "主窗口", Click: func(*mygo.MenuItem, *mygo.Window) { a.showLauncher() }},
@@ -151,6 +155,21 @@ func (a *App) menuItems() []*mygo.MenuItem {
 			Label: tool.Name,
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.Open(tool) },
 		})
+	}
+	if quicks := registry.Quicks(); len(quicks) > 0 {
+		items = append(items, mygo.Separator())
+		for _, q := range quicks {
+			q := q
+			item := &mygo.MenuItem{ID: "quick-" + q.ID, Label: q.Label,
+				Click: func(*mygo.MenuItem, *mygo.Window) { a.runQuick(q) }}
+			if acc := hotkeyFor(a.cfg.Hotkeys, q); acc != "" && acc != hotkeyOff {
+				item.Accelerator = acc
+			}
+			if q.Busy != nil && q.Busy() {
+				item.Disabled = true // 截图选区还没结束：再触发也没用
+			}
+			items = append(items, item)
+		}
 	}
 	return append(items,
 		mygo.Separator(),
@@ -323,12 +342,20 @@ func (a *App) Open(t registry.Tool) {
 }
 
 // createTool 创建工具窗口（页面注入窗口引用，关闭时清理）。
+// 窗口首次打开用工具给的首选尺寸（没给用默认），之后按记住的位置大小来。
 func (a *App) createTool(t registry.Tool) *toolWindow {
 	tw := &toolWindow{tool: t, page: t.NewPage()}
+	w, h := t.WinWidth, t.WinHeight
+	if w <= 0 {
+		w = 880
+	}
+	if h <= 0 {
+		h = 620
+	}
 	tw.win = mygo.NewWindow(chrome.Frame(mygo.WindowOptions{
 		Title:     t.Name, // 任务栏标题
-		Width:     880,
-		Height:    620,
+		Width:     w,
+		Height:    h,
 		MinWidth:  720,
 		MinHeight: 480,
 		StateKey:  "tool-" + t.ID, // 记住窗口位置与大小

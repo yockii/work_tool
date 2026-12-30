@@ -35,6 +35,8 @@ type Config struct {
 	Accent     string `json:"accent"`
 	// Transparency 是半透明材质的透明度百分比；0 为默认（50）。
 	Transparency int `json:"transparency"`
+	// Hotkeys 是各快捷动作的全局热键（见 Hotkeys）；空为全用默认。
+	Hotkeys Hotkeys `json:"hotkeys,omitempty"`
 
 	ToolConfig // 各工具自己记住的选择（JSON 里与上面的字段平铺）
 }
@@ -58,7 +60,13 @@ type ToolConfig struct {
 	Scan json.RawMessage `json:"scan,omitempty"`
 	// 公文排版：上次的模板、发文机关等与自定义模板（JSON，由公文排版工具解释）
 	DocFormat json.RawMessage `json:"doc_format,omitempty"`
+	// 截图：面板记住的选择（JSON，由截图工具解释）
+	Screenshot json.RawMessage `json:"screenshot,omitempty"`
 }
+
+// Hotkeys 是快捷动作的全局热键，键是动作标识（如 screenshot.capture）。
+// 值为热键字符串；"off" 为关闭；没有记的用动作的默认热键。
+type Hotkeys map[string]string
 
 // Defaults 返回默认设置。
 func Defaults() Config {

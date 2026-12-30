@@ -11,18 +11,21 @@ import (
 	"github.com/yockii/work_tool/internal/appearance"
 	"github.com/yockii/work_tool/internal/buildinfo"
 	"github.com/yockii/work_tool/internal/chrome"
+	"github.com/yockii/work_tool/internal/registry"
 	"github.com/yockii/work_tool/internal/settings"
 )
 
 // settingsWindow 是设置窗口。
 type settingsWindow struct {
-	app       *App
-	win       *mygo.Window
-	interval  string   // 下拉当前选择
-	closeTray bool     // 勾选当前状态
-	floatBall bool     // 显示悬浮球
-	breathe   bool     // 悬浮球呼吸灯
-	custom    ui.Color // 自定义强调色（取色器绑定）
+	app        *App
+	win        *mygo.Window
+	interval   string   // 下拉当前选择
+	closeTray  bool     // 勾选当前状态
+	floatBall  bool     // 显示悬浮球
+	breathe    bool     // 悬浮球呼吸灯
+	hotkey     string   // 截图快捷键下拉的当前选择
+	hotkeyOpts []string // 下拉的候选：关闭，加几个热键
+	custom     ui.Color // 自定义强调色（取色器绑定）
 }
 
 var intervalOptions = []string{"关闭", "每 24 小时", "每 72 小时（默认）", "每 7 天"}
@@ -207,17 +210,25 @@ func (sw *settingsWindow) ballSection(c *ui.Context, t *ui.Theme) {
 	}
 }
 
-// generalSection 关闭行为。
+// generalSection 关闭行为与快捷键。
 func (sw *settingsWindow) generalSection(c *ui.Context, t *ui.Theme) {
-	prev := sw.closeTray
+	prevTray, prevHotkey := sw.closeTray, sw.hotkey
 	section(c, t, "通用", func() {
 		label := "关闭主窗口时最小化到任务栏"
 		if chrome.Mac() {
 			label = "关闭主窗口后继续在后台运行（点程序坞图标可再打开）"
 		}
 		ui.Checkbox(c.Key("closetray"), &sw.closeTray, label)
+		if len(sw.hotkeyOpts) > 1 {
+			field(c, t, "截图快捷键", "在任何程序里按下都能开始截图；截图进行中再按不会有反应", func() {
+				ui.Select(c.Key("hotkey"), &sw.hotkey, sw.hotkeyOpts).Width(190)
+			})
+			for _, e := range sw.app.hotkeyErrors {
+				ui.Textf(c, "%s；可在这里换一个", e).FontSize(12).TextColor(t.Warning).Wrap()
+			}
+		}
 	})
-	if sw.closeTray != prev {
+	if sw.closeTray != prevTray || sw.hotkey != prevHotkey {
 		sw.saveSettings()
 	}
 }
@@ -279,6 +290,19 @@ func (sw *settingsWindow) syncFromApp() {
 	sw.floatBall = !sw.app.cfg.HideFloatBall
 	sw.breathe = !sw.app.cfg.FloatBallStatic
 	sw.custom = appearance.Accents[0].Color
+	// 快捷键下拉只管第一个快捷动作（目前只有截图）
+	sw.hotkeyOpts = nil
+	if quicks := registry.Quicks(); len(quicks) > 0 && len(quicks[0].Presets) > 0 {
+		sw.hotkeyOpts = hotkeyOptions(quicks[0])
+		cur := hotkeyFor(sw.app.cfg.Hotkeys, quicks[0])
+		sw.hotkey = "关闭"
+		if cur != hotkeyOff {
+			if !slices.Contains(sw.hotkeyOpts, cur) {
+				sw.hotkeyOpts = append(sw.hotkeyOpts, cur) // 设置文件里手改过的值也显示出来
+			}
+			sw.hotkey = cur
+		}
+	}
 }
 
 // saveSettings 把窗口状态写回应用设置并落盘（勾选/下拉变更时调用）。
@@ -288,7 +312,22 @@ func (sw *settingsWindow) saveSettings() {
 	sw.app.cfg.CloseToTray = sw.closeTray
 	sw.app.cfg.HideFloatBall = !sw.floatBall
 	sw.app.cfg.FloatBallStatic = !sw.breathe
+	hotkeyChanged := false
+	if len(sw.hotkeyOpts) > 0 {
+		if quicks := registry.Quicks(); len(quicks) > 0 {
+			if sw.app.cfg.Hotkeys == nil {
+				sw.app.cfg.Hotkeys = settings.Hotkeys{}
+			}
+			v := hotkeyValue(sw.hotkey)
+			hotkeyChanged = sw.app.cfg.Hotkeys[quicks[0].ID] != v
+			sw.app.cfg.Hotkeys[quicks[0].ID] = v
+		}
+	}
 	_ = settings.SaveApp(sw.app.cfg)
+	if hotkeyChanged {
+		// 重新登记要等这一帧构建完，排到主线程下一轮
+		go mygo.RunOnMain(sw.app.registerHotkeys)
+	}
 }
 
 // intervalIndex 当前下拉选择对应的间隔小时数下标。

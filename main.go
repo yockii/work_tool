@@ -34,6 +34,7 @@ import (
 	_ "github.com/yockii/work_tool/internal/tools/invoiceprint" // 注册：发票打印
 	_ "github.com/yockii/work_tool/internal/tools/qrcode"       // 注册：二维码
 	_ "github.com/yockii/work_tool/internal/tools/scan"         // 注册：扫描（仅 Windows）
+	_ "github.com/yockii/work_tool/internal/tools/screenshot"   // 注册：截图（仅 Windows）
 )
 
 //go:embed assets/icon.png

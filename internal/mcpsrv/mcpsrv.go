@@ -12,6 +12,7 @@ import (
 	"github.com/yockii/work_tool/internal/tools/invoiceprint"
 	"github.com/yockii/work_tool/internal/tools/qrcode"
 	"github.com/yockii/work_tool/internal/tools/scan"
+	"github.com/yockii/work_tool/internal/tools/screenshot"
 )
 
 // New 创建装配好全部工具的 MCP server。
@@ -28,6 +29,7 @@ func New() *mcp.Server {
 	invoiceprint.RegisterMCP(server)
 	batchprint.RegisterMCP(server)
 	scan.RegisterMCP(server)
+	screenshot.RegisterMCP(server)
 	docformat.RegisterMCP(server)
 
 	return server
